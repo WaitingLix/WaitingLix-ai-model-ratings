@@ -1,0 +1,172 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+calculator.py — 核心打分逻辑
+
+公式:
+    Lang  = (Literate * Scannable) ** 0.5                  # 嵌套几何平均
+    Score = (FC+10)**0.40 * (TB+10)**0.15 * (Auto+10)**0.15
+            * (Brief+10)**0.15 * (Lang+10)**0.15 - 10       # 加权几何平均, 平移 +10 防零, 末尾再减 10
+
+    所有分项先归一到 0-100；缺失数据按 0 处理（平移后 = 10）。
+    平移 +10 后乘积落在 10~110，末尾再减 10，最终 Score 落在 0~100，直接用于横向排序。
+
+用法:
+    python calculator.py            # 读取 data/raw.json -> 写出 data/results.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+RAW_PATH = DATA_DIR / "raw.json"
+RESULTS_PATH = DATA_DIR / "results.json"
+
+DIMS = ("FC", "TB", "Auto", "Brief", "Literate", "Scannable")
+def load_json(path: Path) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_raw() -> tuple[dict, Path]:
+    if not RAW_PATH.exists():
+        raise SystemExit("[错误] 缺少 data/raw.json，请先运行 python update.py 抓取数据")
+    return load_json(RAW_PATH), RAW_PATH
+
+
+def display_label(name: str, aa_name: str | None) -> str:
+    """显示名：AA 名称比配置名多出的「版本/日期后缀」自动带上，
+    让 DeepSeek V4.1 Flash 显示成 DeepSeek V4.1 Flash 1017，与官网一致。
+    仅标点差异（GLM-5.4 / MiMo-V2.6-Pro）不改，避免列表风格混乱。"""
+    if not aa_name:
+        return name
+    if aa_name.lower().startswith(name.lower()) and len(aa_name) > len(name):
+        extra = aa_name[len(name):].strip(" -_()")
+        # 只接纯数字/点号后缀（如 1017、1103），避免把 (Max) 之类档位名带进来
+        if re.fullmatch(r"[\d.]+", extra or ""):
+            return f"{name} {extra}"
+    return name
+
+
+def compute(raw: dict, cfg: dict) -> dict:
+    weights = {k: float(v) for k, v in cfg["weights"].items()}
+    offset = float(cfg.get("offset", 10))
+
+    total_w = sum(weights.values())
+    notes = []
+    if abs(total_w - 1.0) > 1e-6:
+        notes.append(f"权重合计为 {total_w:.4f}，不等于 1.0，已按配置原样计算。")
+
+    models_out = []
+    for name, rec in raw["models"].items():
+        vals = {}
+        for d in DIMS:
+            m = (rec.get("metrics") or {}).get(d) or {}
+            v = m.get("value")
+            vals[d] = float(v) if isinstance(v, (int, float)) else 0.0
+
+        # 嵌套几何平均：两项的平方根等价于两项相乘后开方
+        lang = (max(vals["Literate"], 0.0) * max(vals["Scannable"], 0.0)) ** 0.5
+
+        # 加权几何平均（平移 +10 防零）
+        parts = {
+            "FC": vals["FC"],
+            "TB": vals["TB"],
+            "Auto": vals["Auto"],
+            "Brief": vals["Brief"],
+            "Lang": lang,
+        }
+        score = 1.0
+        for key, w in weights.items():
+            base = parts.get(key, 0.0) + offset
+            score *= (base if base > 0 else 1e-9) ** w
+        score -= offset  # 末尾去平移，把 10~110 拉回 0~100
+
+        models_out.append(
+            {
+                "name": name,
+                "label": display_label(name, rec.get("aa_name")),
+                "aa_name": rec.get("aa_name"),
+                "creator": rec.get("creator") or {},
+                "aa_slug": rec.get("aa_slug"),
+                "match_confidence": rec.get("match_confidence"),
+                "dims": {**vals, "Lang": round(lang, 2)},
+                "score": round(score, 2),
+                "missing": rec.get("missing", []),
+                "partial": bool(rec.get("missing")),
+            }
+        )
+
+    models_out.sort(key=lambda x: x["score"], reverse=True)
+
+    for i, row in enumerate(models_out, start=1):
+        row["rank"] = i
+
+    spread = round(models_out[0]["score"] - models_out[-1]["score"], 2) if len(models_out) > 1 else 0.0
+    return {
+        "meta": {
+            **raw.get("meta", {}),
+            "calculated_at": datetime.now().isoformat(timespec="seconds"),
+            "formula": "Score = (FC+10)^0.40 * (TB+10)^0.15 * (Auto+10)^0.15 * (Brief+10)^0.15 * (Lang+10)^0.15 - 10; Lang = sqrt(Literate*Scannable)",
+            "weights": weights,
+            "offset": offset,
+            "notes": notes,
+            "rank_spread": spread,
+        },
+        "models": models_out,
+    }
+
+
+def print_table(res: dict) -> None:
+    meta = res["meta"]
+    print("")
+    print(f"数据来源: {meta.get('source', '?')}" + ("  [降级备份]" if meta.get("degraded") else ""))
+    print(f"抓取时间: {meta.get('fetched_at', '?')}   计算时间: {meta['calculated_at']}")
+    print("")
+    hdr = f"{'#':>3} {'模型':<20}{'FC':>7}{'TB':>7}{'Auto':>7}{'Brief':>7}{'Lang':>7}{'总分':>9}"
+    print(hdr)
+    print("-" * len(hdr))
+    for r in res["models"]:
+        d = r["dims"]
+        star = "*" if r["partial"] else " "
+        print(
+            f"{r['rank']:>3} {r['name']:<20}{d['FC']:>7.1f}{d['TB']:>7.1f}{d['Auto']:>7.1f}"
+            f"{d['Brief']:>7.1f}{d['Lang']:>7.1f}{r['score']:>9.2f}{star}"
+        )
+    print("")
+    if any(r["partial"] for r in res["models"]):
+        print("* 该模型存在缺失维度，缺失项已按 0（平移后 10）计入，总分偏低。")
+    for w in meta.get("warnings", []):
+        print(f"! {w}")
+    for n in meta.get("notes", []):
+        print(f"! {n}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="计算 AI 模型综合评分")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args(argv)
+
+    cfg = load_json(ROOT / "config.json")
+    raw, raw_path = load_raw()
+    res = compute(raw, cfg)
+    res["meta"]["raw_file"] = raw_path.name
+
+    DATA_DIR.mkdir(exist_ok=True)
+    with open(RESULTS_PATH, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+
+    if not args.quiet:
+        print_table(res)
+        print(f"\n已写入 {RESULTS_PATH}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

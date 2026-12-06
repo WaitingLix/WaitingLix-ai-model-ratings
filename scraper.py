@@ -1,0 +1,830 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+scraper.py — 从 Artificial Analysis 抓取模型评测数据
+
+用法:
+    python scraper.py                   # 走代理抓取（默认）
+    python scraper.py --allow-degraded  # 抓取失败时，用上次成功的快照出页（会标注降级）
+    python scraper.py --no-proxy      # 不走代理（境外网络直连时用）
+    python scraper.py --check         # 只检查代理端口是否可用
+
+输出:
+    data/raw.json   原始值 + 归一化后的 0-100 分值（含缺失标记）
+    data/meta.json  抓取时间、数据来源、告警
+
+设计要点:
+  * AA 页面是 Next.js SSR，数据压在内嵌的 self.__next_f.push 里，requests 即可解析。
+  * 抓取失败默认不产出，避免用旧数据覆盖已发布的页面；
+    只有显式加 --allow-degraded 才回退到 data/last_good.json。
+  * 配置里未匹配到 AA 模型时，该项按 0 处理并写告警，不中断流程。
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import os
+import difflib
+import json
+import re
+import socket
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+try:
+    import requests
+except ImportError:  # pragma: no cover
+    print("[错误] 缺少 requests，请执行: python -m pip install requests")
+    raise SystemExit(1)
+
+import urllib3
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+RAW_PATH = DATA_DIR / "raw.json"
+META_PATH = DATA_DIR / "meta.json"
+LAST_GOOD = DATA_DIR / "last_good.json"
+
+
+# --------------------------------------------------------------------------- #
+# 基础工具
+# --------------------------------------------------------------------------- #
+class ProxyError(RuntimeError):
+    """代理端口不可用。"""
+
+
+class ScrapeError(RuntimeError):
+    """页面抓取/解析失败。"""
+
+
+def log(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def load_config() -> dict:
+    with open(ROOT / "config.json", "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+LOCAL_CFG = ROOT / "config.local.json"
+
+
+def resolve_proxy(cfg: dict) -> dict:
+    """代理配置的解析顺序：环境变量 AMR_PROXY > config.local.json > config.json。
+
+    真实地址只应写在 config.local.json 或环境变量里（前者已 gitignore），
+    仓库里的 config.json 只留 enabled 开关，避免把本机端口写进版本库。
+    """
+    p: dict = dict(cfg.get("proxy") or {})
+
+    if LOCAL_CFG.exists():
+        try:
+            local = json.loads(LOCAL_CFG.read_text(encoding="utf-8"))
+            p.update(local.get("proxy") or {})
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    # 环境变量优先级最高，可临时覆盖本机配置（换端口、切线路）
+    env = os.environ.get("AMR_PROXY")
+    if env:
+        p.update({"enabled": True, "url": env})
+
+    url = (p.get("url") or "").strip()
+    if url:
+        p["url"] = url
+        m = re.search(r":(\d+)", url)
+        if m:
+            p["port"] = int(m.group(1))
+    else:
+        p["url"] = None
+        p.pop("port", None)
+    p.setdefault("enabled", True)
+    return p
+
+
+def check_proxy(cfg: dict, timeout: float = 2.0) -> bool:
+    """探测代理端口是否可连。未配置代理时返回 False。"""
+    p = resolve_proxy(cfg)
+    if not p.get("enabled", True) or not p.get("url") or not p.get("port"):
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(p["port"])), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def proxies_of(cfg: dict) -> dict | None:
+    p = resolve_proxy(cfg)
+    if not p.get("enabled", True) or not p.get("url"):
+        return None
+    return {"http": p["url"], "https": p["url"]}
+
+
+LOGO_INDEX = ROOT / "assets" / "logos.json"
+MIME = {
+    "svg": "image/svg+xml", "png": "image/png",
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
+}
+
+
+def sync_logos(cfg: dict, creators: dict[str, str], verbose: bool = False) -> dict:
+    """下载缺失的厂商 logo，缓存成 data URI（离线可用）。creators: slug -> /img/logos/x.svg"""
+    index: dict = {}
+    if LOGO_INDEX.exists():
+        try:
+            index = json.loads(LOGO_INDEX.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            index = {}
+
+    todo = {k: v for k, v in creators.items() if v and k not in index}
+    if not todo:
+        return index
+
+    session = _session(cfg, use_proxy=True)
+    base = cfg["source"]["base_url"].rstrip("/")
+    added = 0
+    for slug, path in todo.items():
+        url = base + path
+        try:
+            r = session.get(url, timeout=25, verify=False)
+            if r.status_code == 200 and r.content:
+                ext = path.rsplit(".", 1)[-1].lower()
+                mime = MIME.get(ext, "image/svg+xml")
+                index[slug] = f"data:{mime};base64," + base64.b64encode(r.content).decode()
+                added += 1
+        except requests.RequestException:
+            continue
+
+    if added:
+        LOGO_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        LOGO_INDEX.write_text(json.dumps(index, ensure_ascii=False, indent=0), encoding="utf-8")
+        if verbose:
+            log(f"  已缓存 {added} 个厂商 logo")
+    return index
+
+
+def norm(text: str) -> str:
+    """名字归一化: 只保留小写字母数字。'GPT-6.2 Astra' -> 'gpt62astra'"""
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def dig(obj, path: str):
+    """按 'a.b.c' 取嵌套字段，缺失返回 None。"""
+    cur = obj
+    for part in path.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(part)
+        if cur is None:
+            return None
+    return cur
+
+
+# --------------------------------------------------------------------------- #
+# 抓取 + 解析
+# --------------------------------------------------------------------------- #
+def _session(cfg: dict, use_proxy: bool) -> requests.Session:
+    s = requests.Session()
+    # 关键: 关闭环境变量代理继承，否则系统里残留的 HTTP_PROXY 会和显式代理冲突（表现为 502 tunnel failed）
+    s.trust_env = False
+    s.headers.update(
+        {
+            "User-Agent": cfg["source"].get("user_agent", "Mozilla/5.0"),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+    )
+    if use_proxy:
+        px = proxies_of(cfg)
+        if px:
+            s.proxies.update(px)
+    return s
+
+
+def _inflate(raw: str) -> str:
+    """把 self.__next_f 的分片拼成一段可解析文本。"""
+    chunks = re.findall(r"self\.__next_f\.push\(\[1,(\"(?:[^\"\\]|\\.)*\")\]\)", raw)
+    if not chunks:
+        return ""
+    out = []
+    for c in chunks:
+        try:
+            out.append(json.loads(c))
+        except json.JSONDecodeError:
+            out.append(c[1:-1].encode("utf-8", "ignore").decode("unicode_escape", "ignore"))
+    return "".join(out)
+
+
+def _slice_array(text: str, marker: str) -> list | None:
+    """从 marker 后截取一个完整 JSON 数组。"""
+    i = text.find(marker)
+    if i < 0:
+        return None
+    start = text.find("[", i)
+    depth, instr, esc = 0, False, False
+    for j in range(start, len(text)):
+        ch = text[j]
+        if instr:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                instr = False
+        else:
+            if ch == '"':
+                instr = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start : j + 1])
+                    except json.JSONDecodeError:
+                        return None
+    return None
+
+
+def _model_objects(text: str) -> list[dict]:
+    """提取页面里所有完整模型对象（含 frontierCode/briefcaseBreakdown 等字段）。"""
+    objs, seen = [], set()
+    for m in re.finditer(r'\{"id":"[0-9a-f]{8}-[0-9a-f-]{27}","slug":"', text):
+        s = m.start()
+        if s in seen:
+            continue
+        depth, instr, esc = 0, False, False
+        for j in range(s, min(len(text), s + 400_000)):
+            ch = text[j]
+            if instr:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    instr = False
+            else:
+                if ch == '"':
+                    instr = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            o = json.loads(text[s : j + 1])
+                        except json.JSONDecodeError:
+                            o = None
+                        if o and o.get("slug"):
+                            objs.append(o)
+                            seen.add(s)
+                            break
+                        break
+    return objs
+
+
+def fetch_page(cfg: dict, session: requests.Session, path: str) -> str:
+    base = cfg["source"]["base_url"].rstrip("/")
+    url = base + path
+    timeout = cfg["source"].get("timeout", 45)
+    retries = int(cfg["source"].get("retries", 2))
+    last = None
+    for attempt in range(1, retries + 2):
+        try:
+            r = session.get(url, timeout=timeout, verify=False)
+            if r.status_code == 200 and len(r.text) > 50_000:
+                return r.text
+            last = f"HTTP {r.status_code} / {len(r.text)} bytes"
+        except requests.RequestException as e:
+            last = f"{type(e).__name__}: {e}"
+        if attempt <= retries:
+            log(f"  [重试 {attempt}/{retries}] {url} -> {last}")
+            time.sleep(1.5 * attempt)
+    raise ScrapeError(f"抓取失败 {url}: {last}")
+
+
+# --------------------------------------------------------------------------- #
+# 名字 -> AA slug 解析
+# --------------------------------------------------------------------------- #
+def candidates(cfg_model: dict, releases: list[dict]) -> list[dict]:
+    """列出所有可能匹配的 AA 发布版本（含废弃标记与发布日期）。"""
+    keys = [norm(x) for x in [cfg_model["name"], *cfg_model.get("aliases", [])] if x]
+    out = []
+    for r in releases:
+        rn = norm(r.get("name", ""))
+        if not rn:
+            continue
+        kind, score, key = None, 0.0, ""
+        if rn in keys:
+            kind, score, key = "exact", 1.0, rn
+        else:
+            for k in keys:
+                if rn.startswith(k) and len(rn) > len(k):
+                    kind, score, key = "prefix", 0.95, k
+                    break
+            if not kind:
+                s = max(difflib.SequenceMatcher(None, k, rn).ratio() for k in keys)
+                if s >= 0.88:
+                    kind, score, key = "fuzzy", round(s, 3), keys[0]
+        if kind:
+            out.append(
+                {
+                    "slug": r["slug"],
+                    "name": r.get("name"),
+                    "date": r.get("releaseDate") or "",
+                    "deprecated": bool(r.get("deprecated")),
+                    "kind": kind,
+                    "confidence": round(score, 2),
+                    "key": key,
+                }
+            )
+    order = {"exact": 0, "prefix": 1, "fuzzy": 2}
+    out.sort(key=lambda c: (order[c["kind"]], c["deprecated"], -c["confidence"], c["date"]), reverse=False)
+    out.sort(key=lambda c: (order[c["kind"]], c["deprecated"], -c["confidence"]))
+    return out
+
+
+def _is_date_sibling(c: dict) -> bool:
+    """'DeepSeek V4.1 Flash 1017' 相对 'DeepSeek V4.1 Flash' 的额外后缀是纯数字日期 -> 视为同一模型的迭代。"""
+    rn = norm(c.get("name", ""))
+    k = c.get("key", "")
+    return bool(k) and rn.startswith(k) and rn[len(k):].isdigit()
+
+
+def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=None) -> dict:
+    """解析到具体 AA 版本。返回 slug/name/confidence/kind/note/deprecated/release_date/has_data。"""
+    name = cfg_model["name"]
+
+    if cfg_model.get("aa_slug"):
+        slug = cfg_model["aa_slug"]
+        meta = next((r for r in releases if r["slug"] == slug), {})
+        note = None
+        if meta.get("deprecated"):
+            note = (
+                f"手工指定的《{meta.get('name', slug)}》在 AA 已标记废弃"
+                f"（{meta.get('releaseDate') or '日期未知'}），数据仍可用但非现役版本"
+            )
+        return {
+            "slug": slug,
+            "name": meta.get("name", slug),
+            "confidence": 1.0,
+            "kind": "pinned",
+            "deprecated": bool(meta.get("deprecated")),
+            "release_date": meta.get("releaseDate"),
+            "has_data": slug in by_slug,
+            "note": note,
+        }
+
+    cands = candidates(cfg_model, releases)
+    if not cands:
+        # 仅用于报告：最接近的相似度
+        keys = [norm(x) for x in [name, *cfg_model.get("aliases", [])] if x]
+        best = 0.0
+        for r in releases:
+            best = max(best, max(difflib.SequenceMatcher(None, k, norm(r.get("name", ""))).ratio() for k in keys))
+        return {"slug": None, "name": None, "confidence": round(best, 2), "kind": "none",
+                "deprecated": False, "release_date": None, "has_data": False, "note": None}
+
+    primary = cands[0]
+    chosen = primary
+    note = None
+
+    # 优先级：有评测数据 > 未废弃 > 名称精确 > 发布更新
+    # （AA 上存在同名却无数据的条目，故以“有数据”为第一优先级）
+    with_data = [c for c in cands if c["slug"] in by_slug]
+    if not with_data and loader is not None:
+        exacts = [c for c in cands if c["kind"] == "exact"]
+        if len(exacts) > 1:
+            for c in sorted(exacts, key=lambda x: (x["deprecated"], x["date"])):
+                if loader(c["slug"]):
+                    with_data = [c]
+                    note = f"同名条目中只有《{c['name']}》（{c['date']}）带评测数据，已采用"
+                    if c["deprecated"]:
+                        note += "（该版本在 AA 已标记废弃）"
+                    break
+    live_data = [c for c in with_data if not c["deprecated"]]
+    if live_data:
+        if primary["slug"] not in by_slug or primary["deprecated"]:
+            newer = sorted([c for c in live_data if _is_date_sibling(c)], key=lambda c: c["date"], reverse=True)
+            if newer:
+                chosen = newer[0]
+                note = (
+                    f"同名版本《{primary['name']}》（{primary['date'] or '日期未知'}）已废弃或列表页无数据，"
+                    f"自动改用最新迭代《{chosen['name']}》（{chosen['date']}）"
+                )
+    elif with_data:
+        chosen = sorted(with_data, key=lambda c: (c["kind"] != "exact", c["date"]), reverse=False)[0]
+        if chosen["deprecated"] and not note:
+            note = f"《{chosen['name']}》已标记废弃，但同名条目中只有它带评测数据"
+    elif [c for c in cands if not c["deprecated"]]:
+        chosen = sorted([c for c in cands if not c["deprecated"]], key=lambda c: c["date"], reverse=True)[0]
+        note = f"该模型在列表页暂无数据，已匹配《{chosen['name']}》并尝试抓取详情页"
+
+    if chosen["kind"] in ("prefix", "fuzzy") and note is None:
+        note = f"按{'前缀' if chosen['kind'] == 'prefix' else '模糊'}匹配到《{chosen['name']}》，如有误请在 config 里指定 aa_slug"
+    if chosen["deprecated"] and note is None:
+        note = f"匹配到《{chosen['name']}》已标记为废弃版本，建议改用最新迭代"
+
+    return {
+        "slug": chosen["slug"],
+        "name": chosen["name"],
+        "confidence": chosen["confidence"],
+        "kind": chosen["kind"],
+        "deprecated": chosen["deprecated"],
+        "release_date": chosen["date"] or None,
+        "has_data": chosen["slug"] in by_slug,
+        "note": note,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 评测版本巡检
+# --------------------------------------------------------------------------- #
+VERSION_FIELD = {
+    "FrontierCode": {"2": "frontierCode20", "1": "frontierCode"},
+    "Terminal-Bench": {"4.1": "terminalBench41", "4.0": "terminalBench40"},
+}
+
+
+def detect_bench_versions(text: str) -> dict:
+    """从 AA 的 Intelligence Index 描述里提取当前主推的评测版本。"""
+    pats = {
+        "index": r"Intelligence Index v([\d.]+)",
+        "FrontierCode": r"FrontierCode-AA ([\d.]+)",
+        "Terminal-Bench": r"Terminal-Bench ([\d.]+)",
+        "Briefcase": r"AA-Briefcase v?([\d.]+)",
+    }
+    out = {}
+    for k, p in pats.items():
+        m = re.search(p, text)
+        if m:
+            out[k] = m.group(1)
+    if "AutomationBench-AA" in text:
+        out["AutomationBench"] = "AA"
+    return out
+
+
+def check_bench_versions(cfg: dict, versions: dict) -> list[str]:
+    """配置里取的字段版本若落后于站点主推版本，给出提示。"""
+    warns: list[str] = []
+    metrics = cfg["source"]["metrics"]
+    for bench, ver in versions.items():
+        table = VERSION_FIELD.get(bench)
+        if not table:
+            continue
+        major = ver.split(".")[0]
+        expect = table.get(ver) or table.get(major)
+        if not expect:
+            continue
+        key = "FC" if bench == "FrontierCode" else "TB"
+        fields = metrics.get(key, {}).get("fields", [])
+        if fields and fields[0] != expect:
+            warns.append(
+                f"{bench} 站点主推 {ver}（字段 {expect}），当前配置优先取 {fields[0]}，可能不是最新版数据"
+            )
+    return warns
+
+
+# --------------------------------------------------------------------------- #
+# 分值换算
+# --------------------------------------------------------------------------- #
+def to_percent(value, scale: str, universe: list[float] | None = None):
+    """原始值 -> 0-100。scale: fraction / percent / elo_div20 / elo_percentile"""
+    if value is None:
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+
+    if scale == "fraction":
+        return round(v * 100, 2) if v <= 1.0 else round(v, 2)
+    if scale == "percent":
+        return round(v, 2)
+    if scale == "elo_div20":
+        return round(v / 20.0, 2)
+    if scale == "elo_percentile":
+        pool = [x for x in (universe or []) if x is not None]
+        if not pool:
+            return None
+        below = sum(1 for x in pool if x < v)
+        return round(below / max(len(pool) - 1, 1) * 100, 2)
+    return round(v, 2)
+
+
+def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
+                 warnings: list[str], details: dict, loader=None) -> dict:
+    """把配置里的模型逐个映射到 AA 对象，抽取各项指标。"""
+    metrics_cfg = cfg["source"]["metrics"]
+    rel_by_slug = {r["slug"]: r for r in releases}
+    universe = {
+        m: [dig(o, f) for o in path_objects.values() for f in spec["fields"]
+            if isinstance(dig(o, f), (int, float))]
+        for m, spec in metrics_cfg.items()
+    }
+
+    result = {}
+    for cm in cfg["models"]:
+        if not cm.get("enabled", True):
+            continue
+        name = cm["name"]
+        match = resolve_slug(cm, releases, path_objects, loader)
+        slug = match["slug"]
+        record = {
+            "name": name,
+            "aa_slug": slug,
+            "aa_name": match["name"],
+            "match_confidence": match["confidence"],
+            "match_kind": match["kind"],
+            "creator": (rel_by_slug.get(slug) or {}).get("creator") or {},
+            "release_date": match["release_date"],
+            "deprecated": match["deprecated"],
+            "metrics": {},
+            "missing": [],
+        }
+        if match["note"]:
+            warnings.append(f"{name}: {match['note']}")
+
+        obj = path_objects.get(slug) if slug else None
+        # 列表页无对象 -> 记入待补抓列表，稍后抓该模型详情页
+        if slug and obj is None:
+            details.setdefault("pending_detail", []).append(name)
+
+        for key, spec in metrics_cfg.items():
+            raw, used = None, None
+            if obj:
+                for f in spec["fields"]:
+                    v = dig(obj, f)
+                    if isinstance(v, (int, float)):
+                        raw, used = v, f
+                        break
+            pct = to_percent(raw, spec.get("scale", "percent"), universe.get(key))
+            if raw is None:
+                record["missing"].append(key)
+                warnings.append(f"{name}: 缺少 {spec.get('label', key)} 数据 -> 按 0 计入")
+            record["metrics"][key] = {
+                "raw": raw,
+                "value": pct if pct is not None else 0.0,
+                "field": used,
+                "scale": spec.get("scale", "percent"),
+                "missing": raw is None,
+            }
+
+        if not slug:
+            warnings.append(
+                f"{name}: 在 Artificial Analysis 未找到对应模型（模糊最高分 {match['confidence']}）-> 全部维度按 0 计入"
+            )
+        result[name] = record
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# 主流程
+# --------------------------------------------------------------------------- #
+def save_snapshot(payload: dict) -> None:
+    """抓取成功后落一份快照，供 --allow-degraded 时回退。"""
+    DATA_DIR.mkdir(exist_ok=True)
+    with open(LAST_GOOD, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def build_from_snapshot(cfg: dict, reason: str) -> dict:
+    """用上一次成功的快照出页（仅 --allow-degraded 时调用）。"""
+    if not LAST_GOOD.exists():
+        raise ScrapeError("没有可用的历史快照（data/last_good.json 不存在），需要先成功抓取一次")
+
+    snapshot = json.loads(LAST_GOOD.read_text(encoding="utf-8"))
+    snap_models = snapshot.get("models") or {}
+    snap_time = (snapshot.get("meta") or {}).get("fetched_at", "未知时间")
+    metrics_cfg = cfg["source"]["metrics"]
+
+    models, warnings = {}, [f"降级：数据来自 {snap_time} 的快照，原因：{reason}"]
+    for cm in cfg["models"]:
+        if not cm.get("enabled", True):
+            continue
+        name = cm["name"]
+        src = snap_models.get(name)
+        if not src:
+            # 快照里没有这个模型（例如本次新增），按 0 计入并提示
+            warnings.append(f"{name}: 快照中没有该模型（可能是新增）-> 全部维度按 0 计入")
+            src = {"metrics": {}, "missing": list(metrics_cfg.keys())}
+
+        src_metrics = src.get("metrics") or {}
+        rec = {
+            "name": name,
+            "aa_slug": src.get("aa_slug"),
+            "aa_name": src.get("aa_name"),
+            "match_confidence": src.get("match_confidence", 0.0),
+            "match_kind": src.get("match_kind"),
+            "creator": src.get("creator") or {},
+            "metrics": {},
+            "missing": [],
+        }
+        for key, spec in metrics_cfg.items():
+            m = src_metrics.get(key) or {}
+            raw = m.get("raw")
+            if raw is None:
+                rec["missing"].append(key)
+                warnings.append(f"{name}: 快照缺少 {spec.get('label', key)} -> 按 0 计入")
+            rec["metrics"][key] = {
+                "raw": raw,
+                "value": m.get("value") if raw is not None else 0.0,
+                "field": m.get("field"),
+                "scale": m.get("scale", spec.get("scale", "percent")),
+                "missing": raw is None,
+            }
+        models[name] = rec
+
+    return {
+        "meta": {
+            "fetched_at": snap_time,
+            "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "source": "data/last_good.json",
+            "degraded": True,
+            "degraded_reason": reason,
+            "bench_versions": (snapshot.get("meta") or {}).get("bench_versions", {}),
+            "warnings": warnings,
+        },
+        "models": models,
+    }
+
+
+def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
+    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError。"""
+    session = _session(cfg, use_proxy)
+    src = cfg["source"]
+
+    if verbose:
+        log(f"→ 拉取 {src['base_url']}{src['list_path']} ...")
+    html = fetch_page(cfg, session, src["list_path"])
+    text = _inflate(html)
+    if not text:
+        raise ScrapeError("页面内嵌数据为空（可能被反爬或页面结构变更）")
+
+    objects = _model_objects(text)
+    releases = _slice_array(text, '"releases":[') or []
+    if not objects:
+        raise ScrapeError("未解析到任何模型对象（AA 页面结构可能已变更）")
+    if verbose:
+        log(f"  解析到 {len(objects)} 个模型对象 / {len(releases)} 条发布目录")
+
+    by_slug = {o["slug"]: o for o in objects}
+    warnings: list[str] = []
+    details: dict = {}
+
+    def _load_detail(slug: str):
+        """抓某个模型的详情页并并入 by_slug（供同名歧义时判定谁有数据）。"""
+        if slug in by_slug:
+            return by_slug[slug]
+        try:
+            sub = _inflate(fetch_page(cfg, session, src["model_path"].format(slug=slug)))
+            for k, v in {o["slug"]: o for o in _model_objects(sub)}.items():
+                by_slug.setdefault(k, v)
+        except ScrapeError:
+            return None
+        return by_slug.get(slug)
+
+    provisional = build_scores(cfg, by_slug, releases, warnings, details, _load_detail)
+
+    # 列表页没有对象的模型，逐个抓模型详情页补齐
+    pending = list(details.get("pending_detail", []))
+    for name in pending:
+        rec = provisional[name]
+        slug = rec["aa_slug"]
+        if verbose:
+            log(f"  补齐详情页: {name} ({slug})")
+        try:
+            sub = _inflate(fetch_page(cfg, session, src["model_path"].format(slug=slug)))
+            found = {o["slug"]: o for o in _model_objects(sub)}
+            for s, o in found.items():
+                by_slug.setdefault(s, o)
+        except ScrapeError as e:
+            warnings.append(f"{name}: 详情页抓取失败（{e}），该项按 0 计入")
+
+    # 重新计算（此时对象已补全）
+    warnings.clear()
+    details.clear()
+    models = build_scores(cfg, by_slug, releases, warnings, details)
+    versions = detect_bench_versions(text)
+    warnings.extend(check_bench_versions(cfg, versions))
+
+    creators = {
+        (rec.get("creator") or {}).get("slug"): (rec.get("creator") or {}).get("logo")
+        for rec in models.values()
+        if (rec.get("creator") or {}).get("slug")
+    }
+    sync_logos(cfg, creators, verbose=verbose)
+
+    meta = {
+        "fetched_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "source": f"{src['base_url']}{src['list_path']}",
+        "via_proxy": bool(proxies_of(cfg)),
+        "universe_size": len(by_slug),
+        "bench_versions": versions,
+        "degraded": False,
+        "warnings": warnings,
+    }
+    return {"meta": meta, "models": models}
+
+
+def write_raw(payload: dict) -> None:
+    DATA_DIR.mkdir(exist_ok=True)
+    with open(RAW_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def print_summary(payload: dict) -> None:
+    m = payload["meta"]
+    log("")
+    log(f"数据来源: {m['source']}" + ("  [降级备份]" if m.get("degraded") else ""))
+    log(f"抓取时间: {m['fetched_at']}")
+    log("")
+    log(f"{'模型':<22}{'FC':>7}{'TB':>7}{'Auto':>7}{'Brief':>7}{'Lit':>7}{'Scan':>7}  匹配")
+    log("-" * 78)
+    for name, rec in payload["models"].items():
+        vals = [rec["metrics"][k]["value"] for k in ("FC", "TB", "Auto", "Brief", "Literate", "Scannable")]
+        cells = "".join(f"{v:>7.1f}" for v in vals)
+        flag = "OK" if not rec["missing"] else f"缺{len(rec['missing'])}项"
+        log(f"{name:<22}{cells}  {flag}")
+    if m.get("warnings"):
+        log("")
+        log("告警:")
+        for w in m["warnings"]:
+            log(f"  ! {w}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="抓取 Artificial Analysis 模型评测数据")
+    ap.add_argument("--allow-degraded", action="store_true",
+                    help="抓取失败时用上次成功的快照出页（页面会标注降级）")
+    ap.add_argument("--no-proxy", action="store_true", help="不使用代理直连")
+    ap.add_argument("--check", action="store_true", help="仅检查代理端口")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args(argv)
+
+    cfg = load_config()
+
+    if args.check:
+        p = resolve_proxy(cfg)
+        if not p.get("url"):
+            log("未配置代理：请在 config.local.json 的 proxy.url 填入地址，或设置环境变量 AMR_PROXY")
+            return 3
+        ok = check_proxy(cfg)
+        log(f"代理已配置 -> {'可用' if ok else '不可用'}")
+        return 0 if ok else 3
+
+    use_proxy = not args.no_proxy
+    p = resolve_proxy(cfg)
+
+    def fail(msg: str, hint: str = "") -> int:
+        """抓取失败：默认不产出，保留上一次页面；显式允许才降级。"""
+        log("=" * 70)
+        log(f"[抓取失败] {msg}")
+        if hint:
+            log(f"  {hint}")
+        if not args.allow_degraded:
+            log("  未生成任何文件，上一次的页面保持原样。")
+            log("  如确实要用旧快照出页，加 --allow-degraded（页面会标注降级）。")
+            log("=" * 70)
+            return 3
+        try:
+            payload = build_from_snapshot(cfg, msg)
+        except ScrapeError as e:
+            log(f"  [无法降级] {e}")
+            log("=" * 70)
+            return 3
+        log("  已按 --allow-degraded 使用历史快照出页。")
+        log("=" * 70)
+        write_raw(payload)
+        print_summary(payload)
+        return 2
+
+    if use_proxy and not p.get("url"):
+        return fail(
+            "没有配置代理",
+            "在 config.local.json 写 {\"proxy\": {\"url\": \"http://127.0.0.1:<端口>\"}}，"
+            "或设环境变量 AMR_PROXY；境外网络可 --no-proxy 直连",
+        )
+
+    if use_proxy and p.get("enabled", True) and not check_proxy(cfg):
+        return fail("配置的代理端口连不上", "确认代理软件已开启、端口与 config.local.json 一致")
+
+    try:
+        payload = scrape(cfg, use_proxy=use_proxy, verbose=not args.quiet)
+    except ScrapeError as e:
+        return fail(str(e), "可能是代理不通，或 AA 页面结构变更")
+
+    write_raw(payload)
+    save_snapshot(payload)
+    print_summary(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

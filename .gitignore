@@ -1,0 +1,9 @@
+config.local.json
+
+data/
+assets/logos.json
+
+/*.html
+
+__pycache__/
+*.pyc

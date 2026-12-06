@@ -1,0 +1,7 @@
+{
+  "_说明": "复制为 config.local.json 后填入自己的代理地址；该文件已被 gitignore，不会进仓库。",
+  "proxy": {
+    "enabled": true,
+    "url": "http://127.0.0.1:<端口>"
+  }
+}

@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-06",
+  "_comment": "AI 模型自定义评测评分系统。改这里 = 改评测范围与权重，无需改代码。",
+  "weights": {
+    "FC": 0.4,
+    "TB": 0.15,
+    "Auto": 0.15,
+    "Brief": 0.15,
+    "Lang": 0.15
+  },
+  "offset": 10,
+  "proxy": {
+    "enabled": true,
+    "url": null,
+    "_note": "不要在这里填真实地址：写进 config.local.json（已 gitignore）或设环境变量 AMR_PROXY"
+  },
+  "source": {
+    "base_url": "https://artificialanalysis.ai",
+    "list_path": "/models",
+    "model_path": "/models/{slug}",
+    "timeout": 45,
+    "retries": 2,
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "metrics": {
+      "FC": {
+        "label": "FrontierCode",
+        "_note": "AA 当前主推 FrontierCode-AA 2.0（字段 frontierCode20）；frontierCode 是已停更的 v1.0，仅作兜底",
+        "fields": [
+          "frontierCode20",
+          "frontierCode"
+        ],
+        "scale": "fraction"
+      },
+      "TB": {
+        "label": "Terminal-Bench",
+        "fields": [
+          "terminalBench41",
+          "terminalBench40",
+          "terminalbenchHard"
+        ],
+        "scale": "fraction"
+      },
+      "Auto": {
+        "label": "AutomationBench",
+        "fields": [
+          "automationBenchPartialScore"
+        ],
+        "scale": "fraction"
+      },
+      "Brief": {
+        "label": "AA-Briefcase (Elo)",
+        "fields": [
+          "briefcaseBreakdown.overall.elo"
+        ],
+        "scale": "elo_div20"
+      },
+      "Literate": {
+        "label": "PersonalityBench - Literate",
+        "fields": [
+          "personalityBench.scores.literate"
+        ],
+        "scale": "elo_div20"
+      },
+      "Scannable": {
+        "label": "PersonalityBench - Scannable",
+        "fields": [
+          "personalityBench.scores.scannable"
+        ],
+        "scale": "elo_div20"
+      }
+    }
+  },
+  "models": [
+    {
+      "name": "Claude Fable 5.2",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Claude Opus 5.5",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "GPT-6.2 Astra",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "GPT-6.2 Sol",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Gemini 4 Neon",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Qwen4 Max",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "GLM 5.4",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Step 5",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "DeepSeek V4.1 Flash",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "GLM 5.3 Flash",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Mimo V2.6 Pro",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "MiniMax-M4",
+      "aa_slug": null,
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "GPT-6 Sol",
+      "aa_slug": "gpt-6-sol",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Claude Sonnet 5.5",
+      "aa_slug": "claude-sonnet-5-5",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Gemini 4 Hydrogen",
+      "aa_slug": "gemini-4-hydrogen",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Kimi K3.1 Pro",
+      "aa_slug": "kimi-k3-1-pro",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Grok 4.7",
+      "aa_slug": "grok-4-7",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Tencent Hy4",
+      "aa_slug": "tencent-hy4",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Qwen4 35B A3B",
+      "aa_slug": "qwen4-35b-a3b",
+      "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Gemini 4 Carbon",
+      "aa_slug": "gemini-4-carbon",
+      "aliases": [],
+      "enabled": true
+    }
+  ]
+}
