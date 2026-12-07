@@ -43,6 +43,8 @@ import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+import bench  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 RAW_PATH = DATA_DIR / "raw.json"
@@ -59,6 +61,10 @@ class ProxyError(RuntimeError):
 
 class ScrapeError(RuntimeError):
     """页面抓取/解析失败。"""
+
+
+class BenchError(RuntimeError):
+    """评测口径不可用（如字段命中为 0）。消息只陈述观察到的事实。"""
 
 
 def log(msg: str = "") -> None:
@@ -443,51 +449,12 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=No
 
 
 # --------------------------------------------------------------------------- #
-# 评测版本巡检
+# 评测版本
 # --------------------------------------------------------------------------- #
-VERSION_FIELD = {
-    "FrontierCode": {"2": "frontierCode20", "1": "frontierCode"},
-    "Terminal-Bench": {"4.1": "terminalBench41", "4.0": "terminalBench40"},
-}
-
-
-def detect_bench_versions(text: str) -> dict:
-    """从 AA 的 Intelligence Index 描述里提取当前主推的评测版本。"""
-    pats = {
-        "index": r"Intelligence Index v([\d.]+)",
-        "FrontierCode": r"FrontierCode-AA ([\d.]+)",
-        "Terminal-Bench": r"Terminal-Bench ([\d.]+)",
-        "Briefcase": r"AA-Briefcase v?([\d.]+)",
-    }
-    out = {}
-    for k, p in pats.items():
-        m = re.search(p, text)
-        if m:
-            out[k] = m.group(1)
-    if "AutomationBench-AA" in text:
-        out["AutomationBench"] = "AA"
-    return out
-
-
-def check_bench_versions(cfg: dict, versions: dict) -> list[str]:
-    """配置里取的字段版本若落后于站点主推版本，给出提示。"""
-    warns: list[str] = []
-    metrics = cfg["source"]["metrics"]
-    for bench, ver in versions.items():
-        table = VERSION_FIELD.get(bench)
-        if not table:
-            continue
-        major = ver.split(".")[0]
-        expect = table.get(ver) or table.get(major)
-        if not expect:
-            continue
-        key = "FC" if bench == "FrontierCode" else "TB"
-        fields = metrics.get(key, {}).get("fields", [])
-        if fields and fields[0] != expect:
-            warns.append(
-                f"{bench} 站点主推 {ver}（字段 {expect}），当前配置优先取 {fields[0]}，可能不是最新版数据"
-            )
-    return warns
+def detect_index_version(text: str) -> str | None:
+    """站点 Index 的版本号，仅用于页头展示；解析不到就不写，不做猜测。"""
+    m = re.search(r"Intelligence Index v([\d.]+)", text)
+    return m.group(1) if m else None
 
 
 # --------------------------------------------------------------------------- #
@@ -519,14 +486,11 @@ def to_percent(value, scale: str, universe: list[float] | None = None):
 
 def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
                  warnings: list[str], details: dict, loader=None) -> dict:
-    """把配置里的模型逐个映射到 AA 对象，抽取各项指标。"""
-    metrics_cfg = cfg["source"]["metrics"]
+    """把配置里的模型逐个映射到 AA 对象，按 bench.SLOTS 抽取各项指标。
+
+    只读当前启用条目的字段，不做跨版本回退；取不到即视为缺失。
+    """
     rel_by_slug = {r["slug"]: r for r in releases}
-    universe = {
-        m: [dig(o, f) for o in path_objects.values() for f in spec["fields"]
-            if isinstance(dig(o, f), (int, float))]
-        for m, spec in metrics_cfg.items()
-    }
 
     result = {}
     for cm in cfg["models"]:
@@ -555,23 +519,22 @@ def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
         if slug and obj is None:
             details.setdefault("pending_detail", []).append(name)
 
-        for key, spec in metrics_cfg.items():
-            raw, used = None, None
+        for slot in bench.SLOTS:
+            spec = bench.active(slot.key)
+            raw = None
             if obj:
-                for f in spec["fields"]:
-                    v = dig(obj, f)
-                    if isinstance(v, (int, float)):
-                        raw, used = v, f
-                        break
-            pct = to_percent(raw, spec.get("scale", "percent"), universe.get(key))
+                v = dig(obj, spec.field)
+                if isinstance(v, (int, float)):
+                    raw = v
+            pct = to_percent(raw, spec.scale)
             if raw is None:
-                record["missing"].append(key)
-                warnings.append(f"{name}: 缺少 {spec.get('label', key)} 数据 -> 按 0 计入")
-            record["metrics"][key] = {
+                record["missing"].append(slot.key)
+                warnings.append(f"{name}: 缺少 {slot.label}（{spec.id}）数据 -> 按 0 计入")
+            record["metrics"][slot.key] = {
                 "raw": raw,
                 "value": pct if pct is not None else 0.0,
-                "field": used,
-                "scale": spec.get("scale", "percent"),
+                "field": spec.field,
+                "scale": spec.scale,
                 "missing": raw is None,
             }
 
@@ -601,9 +564,14 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
     snapshot = json.loads(LAST_GOOD.read_text(encoding="utf-8"))
     snap_models = snapshot.get("models") or {}
     snap_time = (snapshot.get("meta") or {}).get("fetched_at", "未知时间")
-    metrics_cfg = cfg["source"]["metrics"]
 
     models, warnings = {}, [f"降级：数据来自 {snap_time} 的快照，原因：{reason}"]
+    snap_versions = (snapshot.get("meta") or {}).get("bench_versions") or {}
+    for family, ver in bench.versions().items():
+        if family in snap_versions and snap_versions[family] != ver:
+            warnings.append(
+                f"快照口径 {family} {snap_versions[family]}，当前口径 {family} {ver}，两者不同"
+            )
     for cm in cfg["models"]:
         if not cm.get("enabled", True):
             continue
@@ -612,7 +580,7 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
         if not src:
             # 快照里没有这个模型（例如本次新增），按 0 计入并提示
             warnings.append(f"{name}: 快照中没有该模型（可能是新增）-> 全部维度按 0 计入")
-            src = {"metrics": {}, "missing": list(metrics_cfg.keys())}
+            src = {"metrics": {}, "missing": [s.key for s in bench.SLOTS]}
 
         src_metrics = src.get("metrics") or {}
         rec = {
@@ -625,17 +593,18 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
             "metrics": {},
             "missing": [],
         }
-        for key, spec in metrics_cfg.items():
-            m = src_metrics.get(key) or {}
+        for slot in bench.SLOTS:
+            spec = bench.active(slot.key)
+            m = src_metrics.get(slot.key) or {}
             raw = m.get("raw")
             if raw is None:
-                rec["missing"].append(key)
-                warnings.append(f"{name}: 快照缺少 {spec.get('label', key)} -> 按 0 计入")
-            rec["metrics"][key] = {
+                rec["missing"].append(slot.key)
+                warnings.append(f"{name}: 快照缺少 {slot.label} -> 按 0 计入")
+            rec["metrics"][slot.key] = {
                 "raw": raw,
                 "value": m.get("value") if raw is not None else 0.0,
                 "field": m.get("field"),
-                "scale": m.get("scale", spec.get("scale", "percent")),
+                "scale": m.get("scale", spec.scale),
                 "missing": raw is None,
             }
         models[name] = rec
@@ -654,8 +623,40 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
     }
 
 
+def check_active_fields(objects: dict[str, dict]) -> None:
+    """当前口径的字段若在对象集合里命中 0，说明这一列取不到任何值。
+
+    只陈述命中情况，不推断原因（可能是字段改名、代码笔误、评测下线等）。
+    """
+    problems: list[str] = []
+    for slot in bench.SLOTS:
+        spec = bench.active(slot.key)
+        hit, total, siblings = bench.coverage(objects, spec.field)
+        if hit:
+            continue
+        line = f"  {slot.key}: {spec.id}  字段 {spec.field}  命中 0/{total}"
+        if siblings:
+            line += "；同前缀字段命中：" + "、".join(f"{k} {v}/{total}" for k, v in siblings.items())
+        problems.append(line)
+    if problems:
+        raise BenchError("以下槽位在当前口径下命中 0，本次不产出：\n" + "\n".join(problems))
+
+
+def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], dict[str, dict]]:
+    """拉取模型目录，返回 (发布列表, slug -> 对象)。供 update.py 校验模型名使用。"""
+    session = _session(cfg, use_proxy)
+    html = fetch_page(cfg, session, cfg["source"]["list_path"])
+    text = _inflate(html)
+    objects = {o["slug"]: o for o in _model_objects(text)}
+    releases = _slice_array(text, '"releases":[') or []
+    if not objects:
+        raise ScrapeError("未解析到任何模型对象（AA 页面结构可能已变更）")
+    return releases, objects
+
+
 def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError。"""
+    bench.validate()
     session = _session(cfg, use_proxy)
     src = cfg["source"]
 
@@ -709,9 +710,15 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     # 重新计算（此时对象已补全）
     warnings.clear()
     details.clear()
+    check_active_fields(by_slug)
     models = build_scores(cfg, by_slug, releases, warnings, details)
-    versions = detect_bench_versions(text)
-    warnings.extend(check_bench_versions(cfg, versions))
+
+    versions = bench.versions()
+    index_ver = detect_index_version(text)
+    if index_ver:
+        versions = {"index": index_ver, **versions}
+    focus = {rec["aa_slug"] for rec in models.values() if rec.get("aa_slug")}
+    warnings.extend(bench.audit(text, by_slug, focus))
 
     creators = {
         (rec.get("creator") or {}).get("slug"): (rec.get("creator") or {}).get("logo")
@@ -745,11 +752,10 @@ def print_summary(payload: dict) -> None:
     log(f"数据来源: {m['source']}" + ("  [降级备份]" if m.get("degraded") else ""))
     log(f"抓取时间: {m['fetched_at']}")
     log("")
-    log(f"{'模型':<22}{'FC':>7}{'TB':>7}{'Auto':>7}{'Brief':>7}{'Lit':>7}{'Scan':>7}  匹配")
-    log("-" * 78)
+    log(f"{'模型':<22}" + "".join(f"{s.code:>9}" for s in bench.SLOTS) + "  匹配")
+    log("-" * (24 + 9 * len(bench.SLOTS) + 6))
     for name, rec in payload["models"].items():
-        vals = [rec["metrics"][k]["value"] for k in ("FC", "TB", "Auto", "Brief", "Literate", "Scannable")]
-        cells = "".join(f"{v:>7.1f}" for v in vals)
+        cells = "".join(f"{rec['metrics'][s.key]['value']:>9.1f}" for s in bench.SLOTS)
         flag = "OK" if not rec["missing"] else f"缺{len(rec['missing'])}项"
         log(f"{name:<22}{cells}  {flag}")
     if m.get("warnings"):
@@ -817,6 +823,18 @@ def main(argv=None) -> int:
 
     try:
         payload = scrape(cfg, use_proxy=use_proxy, verbose=not args.quiet)
+    except bench.ConfigError as e:
+        log("=" * 70)
+        log(f"[配置错误] {e}")
+        log("  上一次的页面保持原样。")
+        log("=" * 70)
+        return 3
+    except BenchError as e:
+        log("=" * 70)
+        log(f"[未产出] {e}")
+        log("  上一次的页面保持原样。")
+        log("=" * 70)
+        return 3
     except ScrapeError as e:
         return fail(str(e), "可能是代理不通，或 AA 页面结构变更")
 

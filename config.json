@@ -1,7 +1,7 @@
 {
   "version": 1,
   "updated_at": "2026-12-06",
-  "_comment": "AI 模型自定义评测评分系统。改这里 = 改评测范围与权重，无需改代码。",
+  "_comment": "AI 模型自定义评测评分系统。改这里 = 改模型清单与权重；评测口径在 bench.py。",
   "weights": {
     "FC": 0.4,
     "TB": 0.15,
@@ -21,55 +21,7 @@
     "model_path": "/models/{slug}",
     "timeout": 45,
     "retries": 2,
-    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "metrics": {
-      "FC": {
-        "label": "FrontierCode",
-        "_note": "AA 当前主推 FrontierCode-AA 2.0（字段 frontierCode20）；frontierCode 是已停更的 v1.0，仅作兜底",
-        "fields": [
-          "frontierCode20",
-          "frontierCode"
-        ],
-        "scale": "fraction"
-      },
-      "TB": {
-        "label": "Terminal-Bench",
-        "fields": [
-          "terminalBench41",
-          "terminalBench40",
-          "terminalbenchHard"
-        ],
-        "scale": "fraction"
-      },
-      "Auto": {
-        "label": "AutomationBench",
-        "fields": [
-          "automationBenchPartialScore"
-        ],
-        "scale": "fraction"
-      },
-      "Brief": {
-        "label": "AA-Briefcase (Elo)",
-        "fields": [
-          "briefcaseBreakdown.overall.elo"
-        ],
-        "scale": "elo_div20"
-      },
-      "Literate": {
-        "label": "PersonalityBench - Literate",
-        "fields": [
-          "personalityBench.scores.literate"
-        ],
-        "scale": "elo_div20"
-      },
-      "Scannable": {
-        "label": "PersonalityBench - Scannable",
-        "fields": [
-          "personalityBench.scores.scannable"
-        ],
-        "scale": "elo_div20"
-      }
-    }
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   },
   "models": [
     {

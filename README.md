@@ -15,7 +15,7 @@
 - **可交互**：勾选模型与维度实时重绘雷达图 / 分组柱状图，无需联网
 - **深色模式**：跟随系统，可手动切换并记忆偏好
 - **手机适配**：窄屏下表格横向滑动、模型名列冻结
-- **改配置即改评测**：增减模型、调权重只动 `config.json`，无需改代码
+- **改配置即改榜单**：增减模型、调权重只动 `config.json`；评测口径统一在 `bench.py`
 - **可复现**：图表由数据文件直接渲染；降级出页会被显式标注，不会用旧数据冒充新结果
 
 ## 快速开始
@@ -35,8 +35,9 @@ python update.py --open     # 同上，并打开成品
 
 ```
 .
-├── config.json                 # 模型清单、权重、指标口径（唯一需要手改的核心配置）
+├── config.json                 # 模型清单、权重（唯一需要手改的核心配置）
 ├── config.local.example.json   # 代理配置模板，复制为 config.local.json 使用
+├── bench.py                    # 评测口径：benchmark 条目、槽位、版本巡检
 ├── scraper.py                  # 抓取 AA 数据 → data/raw.json，成功后写快照
 ├── calculator.py               # 归一化 + 加权几何平均 → data/results.json
 ├── exporter.py                 # 渲染单文件静态网页
@@ -50,20 +51,22 @@ python update.py --open     # 同上，并打开成品
 
 ## 评分方法
 
-### 1. 归一化到 0–100
+### 1. 取数与归一化
 
-| 分项 | AA 字段（按顺序回退） | 原始形态 | 归一化 |
+评测口径定义在 `bench.py`，一个条目由 `slug` 与版本组成，id 写作 `slug@version`；
+`family` 只用于显示和判断同族。字段名只写在条目里，取数只读当前条目的字段：有值就计入，没有就记缺失。
+
+| 分项 | 当前条目 | AA 字段 | 归一化 |
 | --- | --- | --- | --- |
-| FC FrontierCode | `frontierCode20` → `frontierCode` | 0–1 | ×100 |
-| TB Terminal-Bench | `terminalBench41` → `terminalBench40` → `terminalbenchHard` | 0–1 | ×100 |
-| Auto AutomationBench | `automationBenchPartialScore` | 0–1 | ×100 |
-| Brief AA-Briefcase | `briefcaseBreakdown.overall.elo` | Elo | ÷20 |
-| Literate | `personalityBench.scores.literate` | Elo | ÷20 |
-| Scannable | `personalityBench.scores.scannable` | Elo | ÷20 |
+| FC FrontierCode | `frontiercode@2.0` | `frontierCode20` | ×100 |
+| TB Terminal-Bench | `terminalbench@4.1` | `terminalBench41` | ×100 |
+| Auto AutomationBench | `automationbench@aa` | `automationBenchPartialScore` | ×100 |
+| Brief AA-Briefcase | `briefcase@1.1` | `briefcaseBreakdown.overall.elo` | ÷20 |
+| Literate | `personalitybench.literate@1.0` | `personalityBench.scores.literate` | ÷20 |
+| Scannable | `personalitybench.scannable@1.0` | `personalityBench.scores.scannable` | ÷20 |
 
 PersonalityBench 原始值是 Elo（约 500–1400），并非百分制，因此与 Briefcase 同规则 ÷20
-（1000 → 50，约中位水平）。可在 `config.json` 中把 `scale` 改为 `elo_percentile`（按候选集算分位）
-或 `percent`（已是 0–100）。
+（1000 → 50，约中位水平）。
 
 ### 2. 合成
 
@@ -78,23 +81,26 @@ Score = (FC+10)^0.40 × (TB+10)^0.15 × (Auto+10)^0.15 × (Brief+10)^0.15 × (La
 
 ### 3. 缺失数据
 
-某维在 AA 上无数据时记 0（平移后 = 10），并在网页中把该模型与缺失分项标红、行尾加 `⚠`。
+某维在 AA 上没有当前条目的数据时记 0（平移后 = 10），并在网页中把该模型与缺失分项标红、行尾加 `⚠`。
+**只有旧版本 benchmark 数据的模型按缺失计**，不同版本不混算。
 整行全 0 通常意味着名称未匹配成功，需在 `config.json` 中指定 `aa_slug`。
 
-## 评测版本对齐
+## 评测口径
 
-AA 的评测会迭代，旧字段仍保留在数据中但已停更。当前站点主推：
+同一轮榜单里所有模型共用同一版本。版本与字段定义在 `bench.py` 的 `BENCHMARKS`，
+槽位通过 `SLOTS` 指向具体条目；换 benchmark 时新增一条并把槽位指过去，
+不在旧名字下追加版本。旧条目保留可追溯，但不会被自动选用。
 
-| 分项 | 主推版本 | 字段 | 旧字段 |
-| --- | --- | --- | --- |
-| FrontierCode | FrontierCode-AA **2.0** | `frontierCode20` | `frontierCode`（v1.0） |
-| Terminal-Bench | **4.1** | `terminalBench41` | 4.0 / Hard |
+`scraper.py` 每次运行会做一次巡检，**只报告事实，不改变口径**：
 
-两者分数差异不小（例：Claude Fable 5.2 的 FC 在 v1.0 为 56.2，2.0 为 48.8）。
-`scraper.py` 会从页面的 Index 描述中解析版本号写入 `meta.bench_versions`，
-若配置取的字段落后于站点主推版本会直接告警。
+- 注册表里存在更新的同族条目（附该字段在目录与你清单里的命中数）
+- 站点 Index 描述中出现的版本与当前启用不同
+- 站点描述里匹配不到版本声明（说明本次没做成站点比对）
 
-模型版本同理：同一模型可能有多个发布版本，解析优先级为
+是否切换由人决定，改 `SLOTS` 里的一行即可。若某槽位的字段在整个目录里命中 0，
+本轮不产出（上一次的页面保持原样），并列出该槽位及同前缀字段的实际命中数，不推断原因。
+
+模型版本的选择同理：同一模型可能有多个发布版本，解析优先级为
 **有评测数据 > 未废弃 > 名称精确 > 发布更新**，并在同名歧义时抓取详情页确认哪一条带数据。
 遇到"精确同名但已废弃、现役版本带日期后缀"的情况（如 `DeepSeek V4.1 Flash` → `1017`），
 会自动升级到有数据的最新迭代并提示。
@@ -113,14 +119,7 @@ AA 的评测会迭代，旧字段仍保留在数据中但已停更。当前站�
     "list_path": "/models",
     "model_path": "/models/{slug}",
     "timeout": 45,
-    "retries": 2,
-    "metrics": {
-      "FC": {
-        "label": "FrontierCode",
-        "fields": ["frontierCode20", "frontierCode"],  // 按顺序回退取值
-        "scale": "fraction"                            // fraction | percent | elo_div20 | elo_percentile
-      }
-    }
+    "retries": 2
   },
   "models": [
     {"name": "Claude Fable 5.2", "aa_slug": null, "aliases": ["Fable 5.2"], "enabled": true}
@@ -128,9 +127,11 @@ AA 的评测会迭代，旧字段仍保留在数据中但已停更。当前站�
 }
 ```
 
+- `weights` 的键必须与 `bench.COMPONENTS`（FC / TB / Auto / Brief / Lang）一致，不一致启动即报错
 - `name` 为展示名；`aa_slug` 非空时直接按其抓取，跳过名称解析
 - `aliases` 补充匹配名，`enabled` 控制是否计入
 - `offset` 在公式首尾各用一次，改它不影响总分，只影响内部计算尺度
+- 评测口径（用哪个 benchmark、哪个版本、对应哪个字段）不在 config 里，统一在 `bench.py`
 
 ## 代理
 
@@ -176,6 +177,7 @@ AA 为 Next.js 服务端渲染，数据压在内嵌的 `self.__next_f.push([...]
 | 情况 | 默认行为 | `--allow-degraded` |
 | --- | --- | --- |
 | 代理未配置 / 端口不通 / 抓取异常 | 不写任何文件，退出码 3，页面保持原样 | 用 `data/last_good.json` 快照出页 |
+| 当前口径的字段在目录里命中 0 | 不写任何文件，退出码 3，列出槽位与同前缀字段命中数 | 不做降级，同样退出 3 |
 | 抓取成功 | 写 `raw.json` 并刷新 `last_good.json`，退出码 0 | 同左 |
 
 降级出页时 `meta.degraded = true`，页头显示横幅标注快照时间与失败原因，

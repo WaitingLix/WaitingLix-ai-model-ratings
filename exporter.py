@@ -27,6 +27,7 @@ from plotly.offline import get_plotlyjs, get_plotlyjs_version
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+import bench  # noqa: E402
 import content  # noqa: E402
 import table  # noqa: E402
 
@@ -34,16 +35,8 @@ RESULTS_PATH = ROOT / "data" / "results.json"
 OUTPUT_NAME = f"{content.TITLE}.html"          # 直接放在根目录，文件名即标题
 DEFAULT_OUT = ROOT / OUTPUT_NAME
 
-DIMS = ("FC", "TB", "Auto", "Brief", "Literate", "Scannable")
-SHORT = {
-    "FC": "FrontierCode",
-    "TB": "Terminal-Bench",
-    "Auto": "AutomationBench",
-    "Brief": "Briefcase",
-    "Literate": "Literate",
-    "Scannable": "Scannable",
-    "Lang": "Lang",
-}
+DIMS = tuple(s.key for s in bench.SLOTS)
+SHORT = {s.key: s.label for s in bench.ALL_SLOTS}
 
 CSS = """
 :root{
@@ -402,12 +395,11 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
         parts = []
         if bv.get("index"):
             parts.append(f"Intelligence Index v{bv['index']}")
-        if bv.get("FrontierCode"):
-            parts.append(f"FrontierCode-AA {bv['FrontierCode']}")
-        if bv.get("Terminal-Bench"):
-            parts.append(f"Terminal-Bench {bv['Terminal-Bench']}")
-        if bv.get("Briefcase"):
-            parts.append(f"AA-Briefcase v{bv['Briefcase']}")
+        for slot in bench.SLOTS:
+            spec = bench.active(slot.key)
+            ver = bv.get(spec.family)
+            if spec.site_fmt and ver:
+                parts.append(spec.site_fmt.format(v=ver))
         if parts:
             ver_txt = "评测版本：" + " / ".join(parts) + "<br>"
 
@@ -516,6 +508,11 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--output", help=f"输出路径，默认 ./{OUTPUT_NAME}")
     ap.add_argument("--no-inline", action="store_true", help="不内联 plotly.js（改用 CDN，文件更小但需联网）")
     args = ap.parse_args(argv)
+    try:
+        bench.validate()
+    except bench.ConfigError as e:
+        print(f"[配置错误] {e}")
+        return 1
     path = build(args.output, embed_js=not args.no_inline)
     print(f"已导出: {path}  ({path.stat().st_size / 1024:.0f} KB)")
     return 0

@@ -9,6 +9,8 @@ import html
 import json
 from pathlib import Path
 
+import bench
+
 _LOGO_CACHE: dict | None = None
 
 
@@ -57,7 +59,7 @@ CSS_LIGHT = CSS_BASE + """
         --t-accent:var(--accent,#2f6fed); --logo-bg:var(--logo-plate,transparent)}
 """
 
-HEADERS = ("FC", "TB", "Auto", "Brief", "Literate", "Scannable", "Lang")
+HEADERS = tuple(s.code for s in bench.SLOTS) + (bench.LANG.code,)
 
 
 def render(models: list[dict], logos: dict | None = None) -> str:

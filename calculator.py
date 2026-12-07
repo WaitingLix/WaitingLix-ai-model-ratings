@@ -28,7 +28,9 @@ DATA_DIR = ROOT / "data"
 RAW_PATH = DATA_DIR / "raw.json"
 RESULTS_PATH = DATA_DIR / "results.json"
 
-DIMS = ("FC", "TB", "Auto", "Brief", "Literate", "Scannable")
+import bench  # noqa: E402
+
+DIMS = tuple(s.key for s in bench.SLOTS)
 def load_json(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -57,6 +59,10 @@ def display_label(name: str, aa_name: str | None) -> str:
 def compute(raw: dict, cfg: dict) -> dict:
     weights = {k: float(v) for k, v in cfg["weights"].items()}
     offset = float(cfg.get("offset", 10))
+
+    problem = bench.check_weights(weights)
+    if problem:
+        raise SystemExit(f"[配置错误] {problem}")
 
     total_w = sum(weights.values())
     notes = []
@@ -154,6 +160,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = load_json(ROOT / "config.json")
+    try:
+        bench.validate()
+    except bench.ConfigError as e:
+        print(f"[配置错误] {e}")
+        return 1
     raw, raw_path = load_raw()
     res = compute(raw, cfg)
     res["meta"]["raw_file"] = raw_path.name
