@@ -43,6 +43,7 @@ CSS = """
   --bg:#f6f7f9; --card:#ffffff; --ink:#141a22; --muted:#5f6b7a;
   --line:#e4e8ee; --line2:#d8dee7; --accent:#2f6fed; --soft:#eef3fe;
   --hover:#f7f9fc; --track:#e9edf3; --miss:#c0392b;
+  --virtual:#6d3fc4; --virtual-bg:#f4f0fc;
   --warnbg:#fff7ed; --warnink:#7c2d12; --warn:#b45309;
   --chip:#ffffff; --chipbg:#f1f4f9; --logo-plate:transparent;
 }
@@ -50,6 +51,7 @@ html[data-theme="dark"]{
   --bg:#0b0f16; --card:#131a25; --ink:#e8ecf3; --muted:#8b98ac;
   --line:#232c3b; --line2:#2c374a; --accent:#4f8cff; --soft:#16233a;
   --hover:#182031; --track:#243040; --miss:#ff6b6b;
+  --virtual:#b79cff; --virtual-bg:#1e1a33;
   --warnbg:#2a1c12; --warnink:#f3c9a6; --warn:#f59e0b;
   --chip:#182131; --chipbg:#1b2434; --logo-plate:#f2f4f8;
 }
@@ -386,7 +388,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
                 f'{html.escape(m.get("label") or m["name"])}（缺失 {html.escape("/".join(m["missing"]))}，按 0 计入）'
                 for m in miss
             )
-            + "。缺失项平移后为 10，会拉低总分。</p>"
+            + "。缺失项按 0 计入，该行总分随之为 0。</p>"
         )
 
     bv = meta.get("bench_versions") or {}
@@ -402,6 +404,18 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
                 parts.append(spec.site_fmt.format(v=ver))
         if parts:
             ver_txt = "评测版本：" + " / ".join(parts) + "<br>"
+
+    refs = meta.get("elo_refs") or {}
+    ref_sentence = ""
+    if refs:
+        label_of = {m.get("aa_slug"): (m.get("label") or m.get("name")) for m in models}
+        items = []
+        for key in ("Brief", "Literate", "Scannable"):
+            slug = (refs.get(key) or {}).get("slug")
+            if slug:
+                items.append(f"{key} 对 {label_of.get(slug) or slug}")
+        if items:
+            ref_sentence = "参照：" + "、".join(items) + "。"
 
     page = f"""<!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
@@ -435,8 +449,9 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     <h2>综合排名</h2>
     {table.render(models)}
     <p class="scroll-hint">← 左右滑动查看全部维度 →</p>
-    <p class="note">总分区间 0–100：各项 0–100 平移 +10 后加权几何平均，末尾再减 10；FC 权重 0.40，其余各 0.15。
-    分项均为百分制，Briefcase 与 Personality 由 Elo ÷ 20 折算。</p>
+    <p class="note">总分区间 0–100：各项先归一到 0–100，再取加权几何平均；FC 权重 0.40，其余各 0.15。
+    Briefcase 与 Personality 原始值是 Elo，折算为“相对参照模型的胜率”（400 分差 = 10:1 胜算），故 50 表示与参照模型五五开。
+    {ref_sentence}</p>
     {miss_note}
   </section>
 
@@ -465,7 +480,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
   <footer>
     数据源：Artificial Analysis（<a href="https://artificialanalysis.ai">artificialanalysis.ai</a>），
     版权归其所有，本页仅为个人研究用途的二次加工。<br>
-    评分公式：<code>Score = (FC+10)^0.40 × (TB+10)^0.15 × (Auto+10)^0.15 × (Brief+10)^0.15 × (Lang+10)^0.15 − 10</code><br>
+    评分公式：<code>Score = FC^0.40 × TB^0.15 × Auto^0.15 × Brief^0.15 × Lang^0.15</code><br>
     {ver_txt}数据更新 {data_time}　·　页面导出 {build_time}<br>
     图表库 Plotly.js（MIT）　·　数据 © Artificial Analysis　·　由 WaitingLi 生成
   </footer>

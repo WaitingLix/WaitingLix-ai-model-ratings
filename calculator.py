@@ -5,11 +5,12 @@ calculator.py — 核心打分逻辑
 
 公式:
     Lang  = (Literate * Scannable) ** 0.5                  # 嵌套几何平均
-    Score = (FC+10)**0.40 * (TB+10)**0.15 * (Auto+10)**0.15
-            * (Brief+10)**0.15 * (Lang+10)**0.15 - 10       # 加权几何平均, 平移 +10 防零, 末尾再减 10
+    Score = FC**0.40 * TB**0.15 * Auto**0.15
+            * Brief**0.15 * Lang**0.15                      # 加权几何平均
 
-    所有分项先归一到 0-100；缺失数据按 0 处理（平移后 = 10）。
-    平移 +10 后乘积落在 10~110，末尾再减 10，最终 Score 落在 0~100，直接用于横向排序。
+    所有分项先归一到 0-100，且都有真实零点：通过率 = 解出题目的比例；
+    Elo 项 = 相对参照模型的胜率（参照见 bench.ELO_REFS），中位水平落在 50。
+    缺失数据按 0 处理，总分随之为 0。
 
 用法:
     python calculator.py            # 读取 data/raw.json -> 写出 data/results.json
@@ -58,7 +59,6 @@ def display_label(name: str, aa_name: str | None) -> str:
 
 def compute(raw: dict, cfg: dict) -> dict:
     weights = {k: float(v) for k, v in cfg["weights"].items()}
-    offset = float(cfg.get("offset", 10))
 
     problem = bench.check_weights(weights)
     if problem:
@@ -70,17 +70,9 @@ def compute(raw: dict, cfg: dict) -> dict:
         notes.append(f"权重合计为 {total_w:.4f}，不等于 1.0，已按配置原样计算。")
 
     models_out = []
-    for name, rec in raw["models"].items():
-        vals = {}
-        for d in DIMS:
-            m = (rec.get("metrics") or {}).get(d) or {}
-            v = m.get("value")
-            vals[d] = float(v) if isinstance(v, (int, float)) else 0.0
 
-        # 嵌套几何平均：两项的平方根等价于两项相乘后开方
-        lang = (max(vals["Literate"], 0.0) * max(vals["Scannable"], 0.0)) ** 0.5
-
-        # 加权几何平均（平移 +10 防零）
+    def score_of(vals: dict, lang: float) -> float:
+        """加权几何平均。Lang 用未取整的值参与计算。"""
         parts = {
             "FC": vals["FC"],
             "TB": vals["TB"],
@@ -90,9 +82,20 @@ def compute(raw: dict, cfg: dict) -> dict:
         }
         score = 1.0
         for key, w in weights.items():
-            base = parts.get(key, 0.0) + offset
+            base = parts.get(key, 0.0)
             score *= (base if base > 0 else 1e-9) ** w
-        score -= offset  # 末尾去平移，把 10~110 拉回 0~100
+        return score
+
+    for name, rec in raw["models"].items():
+        vals = {}
+        for d in DIMS:
+            m = (rec.get("metrics") or {}).get(d) or {}
+            v = m.get("value")
+            vals[d] = float(v) if isinstance(v, (int, float)) else 0.0
+
+        # 嵌套几何平均：两项的平方根等价于两项相乘后开方
+        lang = (max(vals["Literate"], 0.0) * max(vals["Scannable"], 0.0)) ** 0.5
+        score = score_of(vals, lang)
 
         models_out.append(
             {
@@ -109,6 +112,26 @@ def compute(raw: dict, cfg: dict) -> dict:
             }
         )
 
+    # 虚拟对照：源模型在清单里时，按 bench.VIRTUAL_TWINS 覆盖指定维度再算一行
+    for src, spec in bench.VIRTUAL_TWINS.items():
+        base = next((m for m in models_out if m["name"] == src), None)
+        if base is None:
+            continue
+        vals = {k: base["dims"][k] for k in DIMS}
+        vals.update({k: float(v) for k, v in (spec.get("dims") or {}).items() if k in vals})
+        lang = (max(vals["Literate"], 0.0) * max(vals["Scannable"], 0.0)) ** 0.5
+        models_out.append(
+            {
+                **base,
+                "name": f"{base['name']}{spec['suffix']}",
+                "label": f"{base.get('label') or base['name']}{spec['suffix']}",
+                "dims": {**vals, "Lang": round(lang, 2)},
+                "score": round(score_of(vals, lang), 2),
+                "virtual": True,
+                "virtual_of": base["name"],
+            }
+        )
+
     models_out.sort(key=lambda x: x["score"], reverse=True)
 
     for i, row in enumerate(models_out, start=1):
@@ -119,9 +142,8 @@ def compute(raw: dict, cfg: dict) -> dict:
         "meta": {
             **raw.get("meta", {}),
             "calculated_at": datetime.now().isoformat(timespec="seconds"),
-            "formula": "Score = (FC+10)^0.40 * (TB+10)^0.15 * (Auto+10)^0.15 * (Brief+10)^0.15 * (Lang+10)^0.15 - 10; Lang = sqrt(Literate*Scannable)",
+            "formula": "Score = FC^0.40 * TB^0.15 * Auto^0.15 * Brief^0.15 * Lang^0.15; Lang = sqrt(Literate*Scannable); Brief/Literate/Scannable 为对参照模型的胜率",
             "weights": weights,
-            "offset": offset,
             "notes": notes,
             "rank_spread": spread,
         },
@@ -147,7 +169,7 @@ def print_table(res: dict) -> None:
         )
     print("")
     if any(r["partial"] for r in res["models"]):
-        print("* 该模型存在缺失维度，缺失项已按 0（平移后 10）计入，总分偏低。")
+        print("* 该模型存在缺失维度，缺失项已按 0 计入，总分归零。")
     for w in meta.get("warnings", []):
         print(f"! {w}")
     for n in meta.get("notes", []):

@@ -9,7 +9,6 @@
     "Brief": 0.15,
     "Lang": 0.15
   },
-  "offset": 10,
   "proxy": {
     "enabled": true,
     "url": null,
@@ -142,6 +141,22 @@
       "name": "Gemini 4 Carbon",
       "aa_slug": "gemini-4-carbon",
       "aliases": [],
+      "enabled": true
+    },
+    {
+      "name": "Muse Wonder",
+      "aa_slug": "muse-wonder",
+      "aliases": [
+        "Muse Wonder Full"
+      ],
+      "enabled": true
+    },
+    {
+      "name": "ERNIE 5.5 Flash",
+      "aa_slug": "ernie-5-5-flash",
+      "aliases": [
+        "文心 5.5 Flash"
+      ],
       "enabled": true
     }
   ]

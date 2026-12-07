@@ -460,8 +460,12 @@ def detect_index_version(text: str) -> str | None:
 # --------------------------------------------------------------------------- #
 # 分值换算
 # --------------------------------------------------------------------------- #
-def to_percent(value, scale: str, universe: list[float] | None = None):
-    """原始值 -> 0-100。scale: fraction / percent / elo_div20 / elo_percentile"""
+def to_percent(value, scale: str, universe: list[float] | None = None,
+               ref_elo: float | None = None):
+    """原始值 -> 0-100。scale: fraction / percent / elo_div20 / elo_percentile
+
+    elo_div20 若给了 ref_elo，则换算成"相对参照模型的胜率"，而不是除以 20。
+    """
     if value is None:
         return None
     try:
@@ -474,6 +478,8 @@ def to_percent(value, scale: str, universe: list[float] | None = None):
     if scale == "percent":
         return round(v, 2)
     if scale == "elo_div20":
+        if ref_elo is not None:
+            return round(bench.win_prob(v, ref_elo), 2)
         return round(v / 20.0, 2)
     if scale == "elo_percentile":
         pool = [x for x in (universe or []) if x is not None]
@@ -484,8 +490,29 @@ def to_percent(value, scale: str, universe: list[float] | None = None):
     return round(v, 2)
 
 
+def load_elo_refs(by_slug: dict[str, dict], loader=None) -> dict[str, float]:
+    """读取 bench.ELO_REFS 里各参照模型当次的 Elo。
+
+    参照模型与 config 无关（默认就在）；缺一个就中止——那一维没有零点，也就没有刻度。
+    """
+    refs: dict[str, float] = {}
+    problems: list[str] = []
+    for key, slug in bench.ELO_REFS.items():
+        obj = by_slug.get(slug) or (loader(slug) if loader else None)
+        spec = bench.active(key)
+        v = dig(obj, spec.field) if obj else None
+        if isinstance(v, (int, float)):
+            refs[key] = float(v)
+        else:
+            problems.append(f"  {key}: 参照 {slug}（字段 {spec.field}）取不到 Elo")
+    if problems:
+        raise BenchError("Elo 参照模型不可用，本次不产出：\n" + "\n".join(problems))
+    return refs
+
+
 def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
-                 warnings: list[str], details: dict, loader=None) -> dict:
+                 warnings: list[str], details: dict, loader=None,
+                 elo_refs: dict[str, float] | None = None) -> dict:
     """把配置里的模型逐个映射到 AA 对象，按 bench.SLOTS 抽取各项指标。
 
     只读当前启用条目的字段，不做跨版本回退；取不到即视为缺失。
@@ -526,7 +553,7 @@ def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
                 v = dig(obj, spec.field)
                 if isinstance(v, (int, float)):
                     raw = v
-            pct = to_percent(raw, spec.scale)
+            pct = to_percent(raw, spec.scale, ref_elo=(elo_refs or {}).get(slot.key))
             if raw is None:
                 record["missing"].append(slot.key)
                 warnings.append(f"{name}: 缺少 {slot.label}（{spec.id}）数据 -> 按 0 计入")
@@ -690,7 +717,10 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
             return None
         return by_slug.get(slug)
 
-    provisional = build_scores(cfg, by_slug, releases, warnings, details, _load_detail)
+    elo_refs = load_elo_refs(by_slug, _load_detail)
+
+    provisional = build_scores(cfg, by_slug, releases, warnings, details, _load_detail,
+                               elo_refs=elo_refs)
 
     # 列表页没有对象的模型，逐个抓模型详情页补齐
     pending = list(details.get("pending_detail", []))
@@ -711,7 +741,7 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     warnings.clear()
     details.clear()
     check_active_fields(by_slug)
-    models = build_scores(cfg, by_slug, releases, warnings, details)
+    models = build_scores(cfg, by_slug, releases, warnings, details, elo_refs=elo_refs)
 
     versions = bench.versions()
     index_ver = detect_index_version(text)
@@ -734,6 +764,10 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
         "via_proxy": bool(proxies_of(cfg)),
         "universe_size": len(by_slug),
         "bench_versions": versions,
+        "elo_refs": {
+            k: {"slug": bench.ELO_REFS[k], "elo": round(v, 2)}
+            for k, v in elo_refs.items()
+        },
         "degraded": False,
         "warnings": warnings,
     }

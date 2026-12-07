@@ -47,6 +47,12 @@ CSS_BASE = """
 .rt-up{color:#12a37a} .rt-down{color:#dc5324} .rt-new{color:var(--t-muted); font-size:.78rem}
 .rt-top td.c-rank{color:var(--t-accent); font-weight:700}
 .rt-flag{cursor:help; margin-left:4px; color:var(--t-miss); font-size:.85em}
+.rtable tbody tr.rt-virtual td{background:var(--t-virt-bg)}
+.rtable tbody tr.rt-virtual:hover td{background:var(--t-virt-bg)}
+.rtable tr.rt-virtual td.c-rank{border-left:3px solid var(--t-virt); color:var(--t-virt)}
+.rtable tr.rt-virtual td.c-name{color:var(--t-virt)}
+.rtable tr.rt-virtual td.c-name, .rtable tr.rt-virtual td.c-rank{font-style:italic}
+.rtable tr.rt-virtual .rt-bar i{background:var(--t-virt)}
 .rt-logo{width:15px; height:15px; object-fit:contain; vertical-align:-3px;
          margin-right:7px; border-radius:3px; background:var(--logo-bg, transparent)}
 """
@@ -56,7 +62,8 @@ CSS_LIGHT = CSS_BASE + """
 .rtable{--t-line:var(--line,#e4e8ee); --t-headline:var(--line2,#d8dee7);
         --t-muted:var(--muted,#5f6b7a); --t-hover:var(--hover,#f7f9fc);
         --t-track:var(--track,#e9edf3); --t-miss:var(--miss,#c0392b);
-        --t-accent:var(--accent,#2f6fed); --logo-bg:var(--logo-plate,transparent)}
+        --t-accent:var(--accent,#2f6fed); --logo-bg:var(--logo-plate,transparent);
+        --t-virt:var(--virtual,#7048c8); --t-virt-bg:var(--virtual-bg,#f4f0fc)}
 """
 
 HEADERS = tuple(s.code for s in bench.SLOTS) + (bench.LANG.code,)
@@ -70,6 +77,8 @@ def render(models: list[dict], logos: dict | None = None) -> str:
         missing = set(m.get("missing") or [])
         partial = bool(m.get("partial"))
         cls = "rt-top" if m["rank"] == 1 else ""
+        if m.get("virtual"):
+            cls = (cls + " rt-virtual").strip()
 
         name_cls = "c-name rt-name-miss" if partial else "c-name"
         creator = m.get("creator") or {}
@@ -82,7 +91,7 @@ def render(models: list[dict], logos: dict | None = None) -> str:
         )
         flag = (
             f'<span class="rt-flag" title="缺失：{html.escape("/".join(sorted(missing)))}，'
-            f'按 0 计入（平移后 10），总分被低估">⚠</span>'
+            f'按 0 计入，该行总分归零">⚠</span>'
             if partial
             else ""
         )

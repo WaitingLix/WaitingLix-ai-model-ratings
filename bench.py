@@ -95,6 +95,34 @@ ALL_SLOTS: tuple[Slot, ...] = SLOTS + (LANG,)
 # 参与总分合成的因子（Literate / Scannable 先合成 Lang，不单独加权）
 COMPONENTS: tuple[str, ...] = ("FC", "TB", "Auto", "Brief", "Lang")
 
+# Elo 维度的参照模型：把成对判断的 Elo 换算成"对参照模型的胜率"，
+# 让这些维度也有真实零点（0 = 永远赢不了），从而能和通过率一起进几何平均。
+# 参照取各维中位模型，故"典型水平"落在 50。
+# 这里只写模型身份，不写 Elo：每次运行读它当次的 Elo，AA 整体重新居中时差值不变。
+ELO_REFS: dict[str, str] = {
+    "Brief": "minimax-m4",
+    "Literate": "glm-5-3-flash",
+    "Scannable": "deepseek-v4-1-flash-1017",
+}
+
+# Elo 的定义单位：400 分差 = 10:1 胜算
+ELO_SCALE = 400.0
+
+
+def win_prob(elo: float, ref_elo: float) -> float:
+    """相对参照模型的胜率，0-100。"""
+    return 100.0 / (1.0 + 10.0 ** ((ref_elo - elo) / ELO_SCALE))
+
+
+# 虚拟对照条目：把某个模型的指定维度固定成给定值再算一次，用来显示该维的拖累幅度。
+# 只有源模型在清单里时才生成；不复用它的分项，只改这里列出的维度。
+VIRTUAL_TWINS: dict[str, dict] = {
+    "GPT-6 Sol": {
+        "suffix": " 说人话版",
+        "dims": {"Literate": 50.0, "Scannable": 50.0},
+    },
+}
+
 
 def active(slot_key: str) -> Bench:
     """槽位当前指向的条目。找不到就报错，不做任何回退。"""
@@ -150,6 +178,15 @@ def validate() -> None:
     for name in COMPONENTS:
         if name not in slot_keys:
             problems.append(f"合成因子 {name} 没有对应槽位")
+
+    for key in ELO_REFS:
+        slot = next((s for s in SLOTS if s.key == key), None)
+        if slot is None:
+            problems.append(f"ELO_REFS 的键 {key} 不是槽位")
+        else:
+            b = BENCHMARKS.get(slot.bench)
+            if b is None or b.scale != "elo_div20":
+                problems.append(f"ELO_REFS 的键 {key} 指向的条目不是 Elo 标度")
 
     if problems:
         raise ConfigError("bench.py 口径配置有误：\n" + "\n".join(f"  {p}" for p in problems))

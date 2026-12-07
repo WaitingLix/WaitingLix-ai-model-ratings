@@ -37,7 +37,7 @@ python update.py --open     # 同上，并打开成品
 .
 ├── config.json                 # 模型清单、权重（唯一需要手改的核心配置）
 ├── config.local.example.json   # 代理配置模板，复制为 config.local.json 使用
-├── bench.py                    # 评测口径：benchmark 条目、槽位、版本巡检
+├── bench.py                    # 评测口径：benchmark 条目、槽位、Elo 参照、版本巡检
 ├── scraper.py                  # 抓取 AA 数据 → data/raw.json，成功后写快照
 ├── calculator.py               # 归一化 + 加权几何平均 → data/results.json
 ├── exporter.py                 # 渲染单文件静态网页
@@ -61,29 +61,50 @@ python update.py --open     # 同上，并打开成品
 | FC FrontierCode | `frontiercode@2.0` | `frontierCode20` | ×100 |
 | TB Terminal-Bench | `terminalbench@4.1` | `terminalBench41` | ×100 |
 | Auto AutomationBench | `automationbench@aa` | `automationBenchPartialScore` | ×100 |
-| Brief AA-Briefcase | `briefcase@1.1` | `briefcaseBreakdown.overall.elo` | ÷20 |
-| Literate | `personalitybench.literate@1.0` | `personalityBench.scores.literate` | ÷20 |
-| Scannable | `personalitybench.scannable@1.0` | `personalityBench.scores.scannable` | ÷20 |
+| Brief AA-Briefcase | `briefcase@1.1` | `briefcaseBreakdown.overall.elo` | 胜率 |
+| Literate | `personalitybench.literate@1.0` | `personalityBench.scores.literate` | 胜率 |
+| Scannable | `personalitybench.scannable@1.0` | `personalityBench.scores.scannable` | 胜率 |
 
-PersonalityBench 原始值是 Elo（约 500–1400），并非百分制，因此与 Briefcase 同规则 ÷20
-（1000 → 50，约中位水平）。
+Briefcase 与 PersonalityBench 的原始值是 Elo。Elo 由成对判断拟合而来，只有相对含义、没有绝对零点，
+不能直接和通过率放在同一个乘积里。三项统一折算为**相对参照模型的胜率**：
+
+```
+p = 100 / (1 + 10 ^ ((参照 Elo − 该模型 Elo) / 400))
+```
+
+400 是 Elo 的定义单位（400 分差对应 10:1 的胜算）。参照取该维的中位水平，
+因此 50 表示与参照持平、接近 0 表示几乎赢不了、接近 100 表示几乎全胜。
+
+参照只记录模型身份，Elo 每次运行重新读取——评测池整体重新居中时，两边同幅移动，差值不变。
+参照缺任何一个，本轮不产出并报出是哪一维。
 
 ### 2. 合成
 
 ```
 Lang  = √(Literate × Scannable)
-Score = (FC+10)^0.40 × (TB+10)^0.15 × (Auto+10)^0.15 × (Brief+10)^0.15 × (Lang+10)^0.15 − 10
+Score = FC^0.40 × TB^0.15 × Auto^0.15 × Brief^0.15 × Lang^0.15
 ```
 
 - 权重 `FC 0.40`，其余各 `0.15`
-- 中间 +10 平移避免某项为 0 时乘积归零，末尾再减 10 抵消，最终落在 **0–100**
+- 五个分项都是 0–100 的比例量，且都有真实零点（通过率 / 胜率）
 - 采用几何平均而非算术平均：有意惩罚短板，避免"高分补低分"
+- 任何一项为 0，总分即为 0
 
 ### 3. 缺失数据
 
-某维在 AA 上没有当前条目的数据时记 0（平移后 = 10），并在网页中把该模型与缺失分项标红、行尾加 `⚠`。
+某维在 AA 上没有当前条目的数据时记 0，并在网页中把该模型与缺失分项标红、行尾加 `⚠`。
+因为分项有真实零点，缺失会直接把该行总分拉成 0，所以缺失行一定落在榜尾。
 **只有旧版本 benchmark 数据的模型按缺失计**，不同版本不混算。
 整行全 0 通常意味着名称未匹配成功，需在 `config.json` 中指定 `aa_slug`。
+
+### 4. 对照条目
+
+`bench.py` 的 `VIRTUAL_TWINS` 可以把某个模型的指定维度固定在给定值上再算一行，
+用来单独显示某一维的拖累幅度。生成的条目与榜单同列、参与排序，以紫色底与左侧竖线标记，
+名称为「源模型 + 后缀」。
+
+只有源模型在清单里时才生成。它不写入 `config.json`，也不进入抓取流程——
+分项直接来自源模型，只替换列出的维度。
 
 ## 评测口径
 
@@ -112,7 +133,6 @@ Score = (FC+10)^0.40 × (TB+10)^0.15 × (Auto+10)^0.15 × (Brief+10)^0.15 × (La
 ```jsonc
 {
   "weights": {"FC": 0.40, "TB": 0.15, "Auto": 0.15, "Brief": 0.15, "Lang": 0.15},
-  "offset": 10,                                // 平移量，公式首尾各用一次
   "proxy": {"enabled": true, "url": null},     // 真实地址写 config.local.json
   "source": {
     "base_url": "https://artificialanalysis.ai",
@@ -130,8 +150,7 @@ Score = (FC+10)^0.40 × (TB+10)^0.15 × (Auto+10)^0.15 × (Brief+10)^0.15 × (La
 - `weights` 的键必须与 `bench.COMPONENTS`（FC / TB / Auto / Brief / Lang）一致，不一致启动即报错
 - `name` 为展示名；`aa_slug` 非空时直接按其抓取，跳过名称解析
 - `aliases` 补充匹配名，`enabled` 控制是否计入
-- `offset` 在公式首尾各用一次，改它不影响总分，只影响内部计算尺度
-- 评测口径（用哪个 benchmark、哪个版本、对应哪个字段）不在 config 里，统一在 `bench.py`
+- 评测口径（用哪个 benchmark、哪个版本、对应哪个字段、Elo 参照）不在 config 里，统一在 `bench.py`
 
 ## 代理
 
@@ -196,7 +215,7 @@ AA 为 Next.js 服务端渲染，数据压在内嵌的 `self.__next_f.push([...]
 不需要，改 `config.json` 后执行 `python calculator.py && python exporter.py` 即可。
 
 **为什么分数与 AA 官网不同？**
-本项目使用 FrontierCode 2.0 / Terminal-Bench 4.1 等当前版本字段，Elo 类指标做了 ÷20 折算，
+本项目使用 FrontierCode 2.0 / Terminal-Bench 4.1 等当前版本字段，Elo 类指标按相对参照模型的胜率折算，
 且总分为自定义加权，AA 本身并不计算此分数。
 
 ## 数据来源与免责声明
