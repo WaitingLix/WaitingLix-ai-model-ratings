@@ -10,8 +10,15 @@ scraper.py — 从 Artificial Analysis 抓取模型评测数据
     python scraper.py --check         # 只检查代理端口是否可用
 
 输出:
-    data/raw.json   原始值 + 归一化后的 0-100 分值（含缺失标记）
-    data/meta.json  抓取时间、数据来源、告警
+    data/raw.json       原始值 + 归一化后的 0-100 分值（含缺失标记、任务数、告警）
+    data/last_good.json 最近一次成功抓取的快照（--allow-degraded 时回退用）
+
+数据入口:
+  * 模型数据一律取自**全量清单**（见 manifest.py）：抓评测页读清单引用 -> 下载 ->
+    解密 -> 得到全部模型变体。页面内嵌数据只含 AA 默认展示的那部分模型，不再作为
+    取数来源，也不再需要逐个抓 /models/<slug> 详情页兜底。
+  * 任务数写在 bench.py 的条目里（与 slug@version 绑定），不抓取、不巡检。
+  * /models 页仍用于两件事：发布目录（名字 -> slug 解析）与站点版本描述巡检。
 
 设计要点:
   * AA 页面是 Next.js SSR，数据压在内嵌的 self.__next_f.push 里，requests 即可解析。
@@ -44,11 +51,11 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 import bench  # noqa: E402
+import manifest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 RAW_PATH = DATA_DIR / "raw.json"
-META_PATH = DATA_DIR / "meta.json"
 LAST_GOOD = DATA_DIR / "last_good.json"
 
 
@@ -257,44 +264,8 @@ def _slice_array(text: str, marker: str) -> list | None:
     return None
 
 
-def _model_objects(text: str) -> list[dict]:
-    """提取页面里所有完整模型对象（含 frontierCode/briefcaseBreakdown 等字段）。"""
-    objs, seen = [], set()
-    for m in re.finditer(r'\{"id":"[0-9a-f]{8}-[0-9a-f-]{27}","slug":"', text):
-        s = m.start()
-        if s in seen:
-            continue
-        depth, instr, esc = 0, False, False
-        for j in range(s, min(len(text), s + 400_000)):
-            ch = text[j]
-            if instr:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    instr = False
-            else:
-                if ch == '"':
-                    instr = True
-                elif ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        try:
-                            o = json.loads(text[s : j + 1])
-                        except json.JSONDecodeError:
-                            o = None
-                        if o and o.get("slug"):
-                            objs.append(o)
-                            seen.add(s)
-                            break
-                        break
-    return objs
-
-
-def fetch_page(cfg: dict, session: requests.Session, path: str) -> str:
+def _request(cfg: dict, session: requests.Session, path: str, accept) -> requests.Response:
+    """带重试的 GET。accept(response) 决定这次响应是否可用；重试用尽后抛 ScrapeError。"""
     base = cfg["source"]["base_url"].rstrip("/")
     url = base + path
     timeout = cfg["source"].get("timeout", 45)
@@ -303,15 +274,55 @@ def fetch_page(cfg: dict, session: requests.Session, path: str) -> str:
     for attempt in range(1, retries + 2):
         try:
             r = session.get(url, timeout=timeout, verify=False)
-            if r.status_code == 200 and len(r.text) > 50_000:
-                return r.text
-            last = f"HTTP {r.status_code} / {len(r.text)} bytes"
+            if accept(r):
+                return r
+            last = f"HTTP {r.status_code} / {len(r.content)} bytes"
         except requests.RequestException as e:
             last = f"{type(e).__name__}: {e}"
         if attempt <= retries:
             log(f"  [重试 {attempt}/{retries}] {url} -> {last}")
             time.sleep(1.5 * attempt)
     raise ScrapeError(f"抓取失败 {url}: {last}")
+
+
+def fetch_page(cfg: dict, session: requests.Session, path: str) -> str:
+    """抓一个页面，返回 HTML 文本。响应过小说明拿到的是错误页，按失败处理。"""
+    r = _request(cfg, session, path, lambda x: x.status_code == 200 and len(x.text) > 50_000)
+    return r.text
+
+
+def fetch_bytes(cfg: dict, session: requests.Session, path: str) -> bytes:
+    """抓一个静态资源（清单密文），只校验状态码与是否为空。"""
+    r = _request(cfg, session, path, lambda x: x.status_code == 200 and bool(x.content))
+    return r.content
+
+
+# --------------------------------------------------------------------------- #
+# 评测页：清单引用
+# --------------------------------------------------------------------------- #
+def fetch_manifest_ref(cfg: dict, session: requests.Session) -> manifest.ManifestRef:
+    """从评测页读清单引用。
+
+    清单只能从评测页读：``/models`` 页引用的不是同一份（见 manifest.py 的说明）。
+    各评测页引用同一份清单，所以读一个页面就够，页面路径来自
+    ``config.source.manifest_page``。
+    """
+    path = (cfg["source"].get("manifest_page") or "").strip()
+    if not path.startswith("/"):
+        raise ScrapeError("config.json 的 source.manifest_page 未配置（应形如 /evaluations/xxx）")
+    return manifest.read_ref(_inflate(fetch_page(cfg, session, path)))
+
+
+def fetch_manifest_models(cfg: dict, session: requests.Session,
+                          ref: manifest.ManifestRef, verbose: bool = False) -> dict[str, dict]:
+    """下载并解密清单，返回 slug -> 模型对象（变体粒度）。"""
+    if verbose:
+        log(f"→ 拉取清单 {ref.path} ...")
+    models = manifest.parse_models(fetch_bytes(cfg, session, ref.path), ref)
+    by_slug = {m["slug"]: m for m in models}
+    if verbose:
+        log(f"  清单含 {len(by_slug)} 个模型变体")
+    return by_slug
 
 
 # --------------------------------------------------------------------------- #
@@ -362,8 +373,12 @@ def _is_date_sibling(c: dict) -> bool:
     return bool(k) and rn.startswith(k) and rn[len(k):].isdigit()
 
 
-def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=None) -> dict:
-    """解析到具体 AA 版本。返回 slug/name/confidence/kind/note/deprecated/release_date/has_data。"""
+def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
+    """解析到具体 AA 版本。返回 slug/name/confidence/kind/note/deprecated/release_date/has_data。
+
+    by_slug 是清单里的 slug -> 模型对象；"有没有数据"以清单为准，清单是全量的，
+    不需要再抓详情页确认。
+    """
     name = cfg_model["name"]
 
     if cfg_model.get("aa_slug"):
@@ -401,18 +416,8 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=No
     note = None
 
     # 优先级：有评测数据 > 未废弃 > 名称精确 > 发布更新
-    # （AA 上存在同名却无数据的条目，故以“有数据”为第一优先级）
+    # （AA 上存在同名却无数据的条目，故以"有数据"为第一优先级）
     with_data = [c for c in cands if c["slug"] in by_slug]
-    if not with_data and loader is not None:
-        exacts = [c for c in cands if c["kind"] == "exact"]
-        if len(exacts) > 1:
-            for c in sorted(exacts, key=lambda x: (x["deprecated"], x["date"])):
-                if loader(c["slug"]):
-                    with_data = [c]
-                    note = f"同名条目中只有《{c['name']}》（{c['date']}）带评测数据，已采用"
-                    if c["deprecated"]:
-                        note += "（该版本在 AA 已标记废弃）"
-                    break
     live_data = [c for c in with_data if not c["deprecated"]]
     if live_data:
         if primary["slug"] not in by_slug or primary["deprecated"]:
@@ -420,7 +425,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=No
             if newer:
                 chosen = newer[0]
                 note = (
-                    f"同名版本《{primary['name']}》（{primary['date'] or '日期未知'}）已废弃或列表页无数据，"
+                    f"同名版本《{primary['name']}》（{primary['date'] or '日期未知'}）已废弃或清单里无数据，"
                     f"自动改用最新迭代《{chosen['name']}》（{chosen['date']}）"
                 )
     elif with_data:
@@ -429,7 +434,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict, loader=No
             note = f"《{chosen['name']}》已标记废弃，但同名条目中只有它带评测数据"
     elif [c for c in cands if not c["deprecated"]]:
         chosen = sorted([c for c in cands if not c["deprecated"]], key=lambda c: c["date"], reverse=True)[0]
-        note = f"该模型在列表页暂无数据，已匹配《{chosen['name']}》并尝试抓取详情页"
+        note = f"该模型在清单里暂无数据，已匹配《{chosen['name']}》，各项按缺失处理"
 
     if chosen["kind"] in ("prefix", "fuzzy") and note is None:
         note = f"按{'前缀' if chosen['kind'] == 'prefix' else '模糊'}匹配到《{chosen['name']}》，如有误请在 config 里指定 aa_slug"
@@ -490,7 +495,7 @@ def to_percent(value, scale: str, universe: list[float] | None = None,
     return round(v, 2)
 
 
-def load_elo_refs(by_slug: dict[str, dict], loader=None) -> dict[str, float]:
+def load_elo_refs(by_slug: dict[str, dict]) -> dict[str, float]:
     """读取 bench.ELO_REFS 里各参照模型当次的 Elo。
 
     参照模型与 config 无关（默认就在）；缺一个就中止——那一维没有零点，也就没有刻度。
@@ -498,7 +503,7 @@ def load_elo_refs(by_slug: dict[str, dict], loader=None) -> dict[str, float]:
     refs: dict[str, float] = {}
     problems: list[str] = []
     for key, slug in bench.ELO_REFS.items():
-        obj = by_slug.get(slug) or (loader(slug) if loader else None)
+        obj = by_slug.get(slug)
         spec = bench.active(key)
         v = dig(obj, spec.field) if obj else None
         if isinstance(v, (int, float)):
@@ -510,10 +515,9 @@ def load_elo_refs(by_slug: dict[str, dict], loader=None) -> dict[str, float]:
     return refs
 
 
-def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
-                 warnings: list[str], details: dict, loader=None,
-                 elo_refs: dict[str, float] | None = None) -> dict:
-    """把配置里的模型逐个映射到 AA 对象，按 bench.SLOTS 抽取各项指标。
+def build_scores(cfg: dict, by_slug: dict[str, dict], releases: list[dict],
+                 warnings: list[str], elo_refs: dict[str, float] | None = None) -> dict:
+    """把配置里的模型逐个映射到清单里的模型对象，按 bench.SLOTS 抽取各项指标。
 
     只读当前启用条目的字段，不做跨版本回退；取不到即视为缺失。
     """
@@ -524,7 +528,7 @@ def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
         if not cm.get("enabled", True):
             continue
         name = cm["name"]
-        match = resolve_slug(cm, releases, path_objects, loader)
+        match = resolve_slug(cm, releases, by_slug)
         slug = match["slug"]
         record = {
             "name": name,
@@ -541,10 +545,9 @@ def build_scores(cfg: dict, path_objects: dict[str, dict], releases: list[dict],
         if match["note"]:
             warnings.append(f"{name}: {match['note']}")
 
-        obj = path_objects.get(slug) if slug else None
-        # 列表页无对象 -> 记入待补抓列表，稍后抓该模型详情页
+        obj = by_slug.get(slug) if slug else None
         if slug and obj is None:
-            details.setdefault("pending_detail", []).append(name)
+            warnings.append(f"{name}: 清单里没有《{match['name']}》（{slug}）的条目")
 
         for slot in bench.SLOTS:
             spec = bench.active(slot.key)
@@ -593,7 +596,8 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
     snap_time = (snapshot.get("meta") or {}).get("fetched_at", "未知时间")
 
     models, warnings = {}, [f"降级：数据来自 {snap_time} 的快照，原因：{reason}"]
-    snap_versions = (snapshot.get("meta") or {}).get("bench_versions") or {}
+    snap_meta = snapshot.get("meta") or {}
+    snap_versions = snap_meta.get("bench_versions") or {}
     for family, ver in bench.versions().items():
         if family in snap_versions and snap_versions[family] != ver:
             warnings.append(
@@ -643,7 +647,8 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
             "source": "data/last_good.json",
             "degraded": True,
             "degraded_reason": reason,
-            "bench_versions": (snapshot.get("meta") or {}).get("bench_versions", {}),
+            "bench_versions": snap_meta.get("bench_versions", {}),
+            "task_counts": bench.task_counts(),
             "warnings": warnings,
         },
         "models": models,
@@ -670,78 +675,52 @@ def check_active_fields(objects: dict[str, dict]) -> None:
 
 
 def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], dict[str, dict]]:
-    """拉取模型目录，返回 (发布列表, slug -> 对象)。供 update.py 校验模型名使用。"""
+    """拉取模型目录，返回 (发布列表, slug -> 清单模型对象)。供 update.py 校验模型名使用。
+
+    发布目录来自 /models 页（名字解析用），模型数据来自清单（判断"有没有数据"用）。
+    """
     session = _session(cfg, use_proxy)
-    html = fetch_page(cfg, session, cfg["source"]["list_path"])
-    text = _inflate(html)
-    objects = {o["slug"]: o for o in _model_objects(text)}
+    text = _inflate(fetch_page(cfg, session, cfg["source"]["list_path"]))
     releases = _slice_array(text, '"releases":[') or []
-    if not objects:
-        raise ScrapeError("未解析到任何模型对象（AA 页面结构可能已变更）")
-    return releases, objects
+    if not releases:
+        raise ScrapeError("未解析到发布目录（AA 页面结构可能已变更）")
+    by_slug = fetch_manifest_models(cfg, session, fetch_manifest_ref(cfg, session))
+    return releases, by_slug
 
 
 def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
-    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError。"""
+    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError / BenchError / ManifestError。"""
     bench.validate()
     session = _session(cfg, use_proxy)
     src = cfg["source"]
 
     if verbose:
         log(f"→ 拉取 {src['base_url']}{src['list_path']} ...")
-    html = fetch_page(cfg, session, src["list_path"])
-    text = _inflate(html)
+    text = _inflate(fetch_page(cfg, session, src["list_path"]))
     if not text:
         raise ScrapeError("页面内嵌数据为空（可能被反爬或页面结构变更）")
 
-    objects = _model_objects(text)
     releases = _slice_array(text, '"releases":[') or []
-    if not objects:
-        raise ScrapeError("未解析到任何模型对象（AA 页面结构可能已变更）")
+    if not releases:
+        raise ScrapeError("未解析到发布目录（AA 页面结构可能已变更）")
     if verbose:
-        log(f"  解析到 {len(objects)} 个模型对象 / {len(releases)} 条发布目录")
+        log(f"  解析到 {len(releases)} 条发布目录")
 
-    by_slug = {o["slug"]: o for o in objects}
+    # 评测页：读清单引用（各评测页引用同一份清单）
+    if verbose:
+        log(f"→ 拉取 {src['base_url']}{src['manifest_page']} ...")
+    ref = fetch_manifest_ref(cfg, session)
+    task_counts = bench.task_counts()
+    if verbose and task_counts:
+        log("  任务数（bench.py 记录）：" + "、".join(f"{k} {v}" for k, v in task_counts.items()))
+
+    # 全量模型（含各变体）只从清单取
+    by_slug = fetch_manifest_models(cfg, session, ref, verbose=verbose)
+
     warnings: list[str] = []
-    details: dict = {}
-
-    def _load_detail(slug: str):
-        """抓某个模型的详情页并并入 by_slug（供同名歧义时判定谁有数据）。"""
-        if slug in by_slug:
-            return by_slug[slug]
-        try:
-            sub = _inflate(fetch_page(cfg, session, src["model_path"].format(slug=slug)))
-            for k, v in {o["slug"]: o for o in _model_objects(sub)}.items():
-                by_slug.setdefault(k, v)
-        except ScrapeError:
-            return None
-        return by_slug.get(slug)
-
-    elo_refs = load_elo_refs(by_slug, _load_detail)
-
-    provisional = build_scores(cfg, by_slug, releases, warnings, details, _load_detail,
-                               elo_refs=elo_refs)
-
-    # 列表页没有对象的模型，逐个抓模型详情页补齐
-    pending = list(details.get("pending_detail", []))
-    for name in pending:
-        rec = provisional[name]
-        slug = rec["aa_slug"]
-        if verbose:
-            log(f"  补齐详情页: {name} ({slug})")
-        try:
-            sub = _inflate(fetch_page(cfg, session, src["model_path"].format(slug=slug)))
-            found = {o["slug"]: o for o in _model_objects(sub)}
-            for s, o in found.items():
-                by_slug.setdefault(s, o)
-        except ScrapeError as e:
-            warnings.append(f"{name}: 详情页抓取失败（{e}），该项按 0 计入")
-
-    # 重新计算（此时对象已补全）
-    warnings.clear()
-    details.clear()
+    elo_refs = load_elo_refs(by_slug)
     check_active_fields(by_slug)
-    models = build_scores(cfg, by_slug, releases, warnings, details, elo_refs=elo_refs)
+    models = build_scores(cfg, by_slug, releases, warnings, elo_refs=elo_refs)
 
     versions = bench.versions()
     index_ver = detect_index_version(text)
@@ -763,6 +742,8 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
         "source": f"{src['base_url']}{src['list_path']}",
         "via_proxy": bool(proxies_of(cfg)),
         "universe_size": len(by_slug),
+        "manifest_path": ref.path,
+        "task_counts": task_counts,
         "bench_versions": versions,
         "elo_refs": {
             k: {"slug": bench.ELO_REFS[k], "elo": round(v, 2)}
@@ -785,6 +766,8 @@ def print_summary(payload: dict) -> None:
     log("")
     log(f"数据来源: {m['source']}" + ("  [降级备份]" if m.get("degraded") else ""))
     log(f"抓取时间: {m['fetched_at']}")
+    if m.get("task_counts"):
+        log("任务数: " + "、".join(f"{k} {v}" for k, v in m["task_counts"].items()))
     log("")
     log(f"{'模型':<22}" + "".join(f"{s.code:>9}" for s in bench.SLOTS) + "  匹配")
     log("-" * (24 + 9 * len(bench.SLOTS) + 6))
@@ -871,6 +854,8 @@ def main(argv=None) -> int:
         return 3
     except ScrapeError as e:
         return fail(str(e), "可能是代理不通，或 AA 页面结构变更")
+    except manifest.ManifestError as e:
+        return fail(str(e), "清单的引用 / 密文 / 结构可能已变更（见 manifest.py）")
 
     write_raw(payload)
     save_snapshot(payload)

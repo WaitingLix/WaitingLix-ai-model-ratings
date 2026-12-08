@@ -7,6 +7,11 @@
     由 ``Bench.id`` 生成，版本变化必然改变 id。``family`` 是显示名，不参与拼 id。
   * 换 benchmark 时新增一条并把槽位指过去，槽位只声明当前指向哪个条目。
   * 槽位（表格的一列）与具体条目解耦：槽位是页面契约，条目是可替换的内容。
+  * ``field`` 是**清单里的字段路径**（见 manifest.py）：全量模型数据只在清单里，
+    页面内嵌数据只含默认展示的那部分模型，因此取数一律读清单。
+  * ``tasks`` 是该评测版本的任务数，与 (slug, version) 绑定写死：版本固定时任务数
+    不会变，而换版本 / 换 benchmark 本来就要改这一行，所以不需要从页面巡检。
+    0 表示未记录（该评测不参与按任务数换算的指标）。
   * 这里只描述事实与配置，不做因果推断。告警文本只写"看到了什么"。
 
 对外接口：
@@ -15,6 +20,7 @@
     LANG         派生列（√(Literate × Scannable)），不直接取数
     active()     槽位 -> 条目
     versions()   页头/元数据用的 family -> version 映射
+    task_counts()  当前启用条目 id -> 任务数（未记录的条目不在其中）
     audit()      版本巡检，返回事实性提示
     coverage()   某字段在给定对象集合中的命中情况
 """
@@ -30,7 +36,12 @@ class ConfigError(RuntimeError):
 
 @dataclass(frozen=True)
 class Bench:
-    """一个具体的评测口径：(slug, version) 的唯一组合，id 由两者拼成。"""
+    """一个具体的评测口径：(slug, version) 的唯一组合，id 由两者拼成。
+
+    field     清单里的字段路径，点号分隔（如 ``briefcaseBreakdown.elo``）
+    site_fmt  页头写法，{v} 为版本号；空字符串表示不在页头展示
+    tasks     该版本的任务数；0 表示未记录
+    """
 
     slug: str
     family: str
@@ -38,7 +49,8 @@ class Bench:
     field: str
     scale: str
     order: int  # 同一 family 内的代际序号，仅用于判断"有没有更新的"
-    site_fmt: str = ""  # 页头写法，{v} 为版本号；空字符串表示不在页头展示
+    site_fmt: str = ""
+    tasks: int = 0
 
     @property
     def id(self) -> str:
@@ -46,25 +58,26 @@ class Bench:
 
 
 # 已知条目。未被槽位指向的条目保留在册，可显式启用；不会被自动选用。
+# tasks 与 (slug, version) 绑定：换版本或换 benchmark 时顺手改这一行。
 BENCHMARKS: dict[str, Bench] = {
     b.id: b
     for b in (
-        Bench("frontiercode", "FrontierCode", "2.0",
-              "frontierCode20", "fraction", 20, "FrontierCode-AA {v}"),
-        Bench("frontiercode", "FrontierCode", "1.0",
-              "frontierCode", "fraction", 10, "FrontierCode-AA {v}"),
-        Bench("terminalbench", "Terminal-Bench", "4.1",
-              "terminalBench41", "fraction", 41, "Terminal-Bench {v}"),
-        Bench("terminalbench", "Terminal-Bench", "4.0",
-              "terminalBench40", "fraction", 40, "Terminal-Bench {v}"),
-        Bench("automationbench", "AutomationBench", "AA",
-              "automationBenchPartialScore", "fraction", 1, ""),
-        Bench("briefcase", "Briefcase", "1.1",
-              "briefcaseBreakdown.overall.elo", "elo_div20", 11, "AA-Briefcase v{v}"),
+        Bench("frontiercode", "FrontierCode", "2.0", "frontierCode20", "fraction", 20,
+              site_fmt="FrontierCode-AA {v}", tasks=132),
+        Bench("frontiercode", "FrontierCode", "1.0", "frontierCode", "fraction", 10,
+              site_fmt="FrontierCode-AA {v}"),
+        Bench("terminalbench", "Terminal-Bench", "4.1", "terminalBench41", "fraction", 41,
+              site_fmt="Terminal-Bench {v}", tasks=66),
+        Bench("terminalbench", "Terminal-Bench", "4.0", "terminalBench40", "fraction", 40,
+              site_fmt="Terminal-Bench {v}"),
+        Bench("automationbench", "AutomationBench", "AA", "automationBenchPartialScore", "fraction", 1,
+              tasks=657),
+        Bench("briefcase", "Briefcase", "1.1", "briefcaseBreakdown.elo", "elo_div20", 11,
+              site_fmt="AA-Briefcase v{v}", tasks=91),
         Bench("personalitybench.literate", "PersonalityBench", "1.0",
-              "personalityBench.scores.literate", "elo_div20", 10, ""),
+              "personalityBenchBreakdown.judged.scores.literate", "elo_div20", 10),
         Bench("personalitybench.scannable", "PersonalityBench", "1.0",
-              "personalityBench.scores.scannable", "elo_div20", 10, ""),
+              "personalityBenchBreakdown.judged.scores.scannable", "elo_div20", 10),
     )
 }
 
@@ -144,6 +157,16 @@ def versions() -> dict[str, str]:
     return out
 
 
+def task_counts() -> dict[str, int]:
+    """当前启用条目 id -> 任务数，只含记录了任务数的条目（按槽位顺序去重）。"""
+    out: dict[str, int] = {}
+    for slot in SLOTS:
+        b = active(slot.key)
+        if b.tasks:
+            out.setdefault(b.id, b.tasks)
+    return out
+
+
 def validate() -> None:
     """检查口径配置是否自洽。所有问题一次列出，不做猜测性修正。"""
     problems: list[str] = []
@@ -155,6 +178,8 @@ def validate() -> None:
             problems.append(f"{b.id}: 未指定字段")
         if b.scale not in ("fraction", "percent", "elo_div20"):
             problems.append(f"{b.id}: 未知的归一化方式 {b.scale}")
+        if not isinstance(b.tasks, int) or isinstance(b.tasks, bool) or b.tasks < 0:
+            problems.append(f"{b.id}: tasks 应为非负整数，当前 {b.tasks!r}")
 
     measured: dict[tuple[str, str, str], str] = {}
     for b in BENCHMARKS.values():
@@ -222,19 +247,27 @@ def _dig(obj, path: str):
 def coverage(objects: dict[str, dict], field: str) -> tuple[int, int, dict[str, int]]:
     """返回 (命中数, 总数, 同前缀字段命中数)。
 
-    只统计，不解释原因。同前缀字段用于在命中为 0 时给出可核对的事实。
+    只统计，不解释原因。同前缀字段用于在命中为 0 时给出可核对的事实：
+    按字段路径的第一段取前缀，命中 0 时顺带统计该键下的数值子字段。
     """
     total = len(objects)
     hit = sum(1 for o in objects.values() if isinstance(_dig(o, field), (int, float)))
 
-    prefix = re.sub(r"\d+$", "", field)
+    head = field.split(".", 1)[0]
+    prefix = re.sub(r"\d+$", "", head)
     siblings: dict[str, int] = {}
     if prefix:
         for o in objects.values():
-            for key in o:
-                if key.startswith(prefix):
-                    if isinstance(o.get(key), (int, float)):
-                        siblings[key] = siblings.get(key, 0) + 1
+            for key, val in o.items():
+                if not key.startswith(prefix):
+                    continue
+                if isinstance(val, (int, float)):
+                    siblings[key] = siblings.get(key, 0) + 1
+                elif isinstance(val, dict):
+                    for sub, sub_val in val.items():
+                        if isinstance(sub_val, (int, float)):
+                            name = f"{key}.{sub}"
+                            siblings[name] = siblings.get(name, 0) + 1
     return hit, total, dict(sorted(siblings.items()))
 
 
