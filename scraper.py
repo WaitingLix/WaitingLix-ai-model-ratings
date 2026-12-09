@@ -14,9 +14,9 @@ scraper.py — 从 Artificial Analysis 抓取模型评测数据
     data/last_good.json 最近一次成功抓取的快照（--allow-degraded 时回退用）
 
 数据入口:
-  * 模型数据一律取自**全量清单**（见 manifest.py）：抓评测页读清单引用 -> 下载 ->
-    解密 -> 得到全部模型变体。页面内嵌数据只含 AA 默认展示的那部分模型，不再作为
-    取数来源，也不再需要逐个抓 /models/<slug> 详情页兜底。
+  * 模型数据一律取自 **AA 的评测接口** ``/api/evaluations/{slug}/models``：每个评测一个
+    明文 JSON 接口，返回该评测下全部模型变体（含分数）。取哪个接口、读条目里哪个字段，
+    统一由 bench.py 的条目声明（``Bench.api`` / ``Bench.field``）。
   * 任务数写在 bench.py 的条目里（与 slug@version 绑定），不抓取、不巡检。
   * /models 页仍用于两件事：发布目录（名字 -> slug 解析）与站点版本描述巡检。
 
@@ -51,7 +51,6 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 import bench  # noqa: E402
-import manifest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -291,38 +290,59 @@ def fetch_page(cfg: dict, session: requests.Session, path: str) -> str:
     return r.text
 
 
-def fetch_bytes(cfg: dict, session: requests.Session, path: str) -> bytes:
-    """抓一个静态资源（清单密文），只校验状态码与是否为空。"""
+def fetch_json(cfg: dict, session: requests.Session, path: str):
+    """抓一个 JSON 接口，只校验状态码与是否为空。"""
     r = _request(cfg, session, path, lambda x: x.status_code == 200 and bool(x.content))
-    return r.content
+    try:
+        return r.json()
+    except ValueError as e:
+        raise ScrapeError(f"{path} 返回的不是合法 JSON（{e}）") from e
 
 
 # --------------------------------------------------------------------------- #
-# 评测页：清单引用
+# 评测接口：每个评测一个明文 JSON，返回该评测下的全部模型变体
 # --------------------------------------------------------------------------- #
-def fetch_manifest_ref(cfg: dict, session: requests.Session) -> manifest.ManifestRef:
-    """从评测页读清单引用。
+def fetch_eval_models(cfg: dict, session: requests.Session, api_slug: str,
+                      verbose: bool = False) -> dict[str, dict]:
+    """拉取一个评测接口，返回 slug -> 该评测的条目对象（变体粒度）。"""
+    path = f"/api/evaluations/{api_slug}/models"
+    payload = fetch_json(cfg, session, path)
+    if not isinstance(payload, list) or not payload:
+        raise ScrapeError(f"{path} 没有返回模型列表（AA 接口结构可能已变更）")
 
-    清单只能从评测页读：``/models`` 页引用的不是同一份（见 manifest.py 的说明）。
-    各评测页引用同一份清单，所以读一个页面就够，页面路径来自
-    ``config.source.manifest_page``。
-    """
-    path = (cfg["source"].get("manifest_page") or "").strip()
-    if not path.startswith("/"):
-        raise ScrapeError("config.json 的 source.manifest_page 未配置（应形如 /evaluations/xxx）")
-    return manifest.read_ref(_inflate(fetch_page(cfg, session, path)))
-
-
-def fetch_manifest_models(cfg: dict, session: requests.Session,
-                          ref: manifest.ManifestRef, verbose: bool = False) -> dict[str, dict]:
-    """下载并解密清单，返回 slug -> 模型对象（变体粒度）。"""
+    by_slug: dict[str, dict] = {}
+    for m in payload:
+        if not isinstance(m, dict) or not m.get("slug"):
+            raise ScrapeError(f"{path} 里有条目缺少 slug")
+        by_slug[m["slug"]] = m
     if verbose:
-        log(f"→ 拉取清单 {ref.path} ...")
-    models = manifest.parse_models(fetch_bytes(cfg, session, ref.path), ref)
-    by_slug = {m["slug"]: m for m in models}
-    if verbose:
-        log(f"  清单含 {len(by_slug)} 个模型变体")
+        log(f"  {api_slug}: {len(by_slug)} 个模型变体")
     return by_slug
+
+
+def fetch_bench_entries(cfg: dict, session: requests.Session,
+                        verbose: bool = False) -> dict[str, dict[str, dict]]:
+    """拉取 bench.fetch_targets() 里每个条目的数据，返回 条目 id -> (slug -> 条目对象)。
+
+    同一个接口只拉一次（PersonalityBench 的两个条目共用一个接口）。
+    """
+    by_api: dict[str, dict[str, dict]] = {}
+    out: dict[str, dict[str, dict]] = {}
+    for b in bench.fetch_targets():
+        if b.api not in by_api:
+            if verbose:
+                log(f"→ 拉取评测接口 {b.api} ...")
+            by_api[b.api] = fetch_eval_models(cfg, session, b.api, verbose=verbose)
+        out[b.id] = by_api[b.api]
+    return out
+
+
+def known_slugs(entries: dict[str, dict[str, dict]]) -> set[str]:
+    """本次拉到的所有评测数据里出现过的 slug（"这个模型有没有评测数据"的判据）。"""
+    out: set[str] = set()
+    for objects in entries.values():
+        out.update(objects)
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -373,10 +393,10 @@ def _is_date_sibling(c: dict) -> bool:
     return bool(k) and rn.startswith(k) and rn[len(k):].isdigit()
 
 
-def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
+def resolve_slug(cfg_model: dict, releases: list[dict], known: set[str]) -> dict:
     """解析到具体 AA 版本。返回 slug/name/confidence/kind/note/deprecated/release_date/has_data。
 
-    by_slug 是清单里的 slug -> 模型对象；"有没有数据"以清单为准，清单是全量的，
+    known 是本次拉到的评测数据里出现过的 slug；"有没有数据"以它为准，
     不需要再抓详情页确认。
     """
     name = cfg_model["name"]
@@ -397,7 +417,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
             "kind": "pinned",
             "deprecated": bool(meta.get("deprecated")),
             "release_date": meta.get("releaseDate"),
-            "has_data": slug in by_slug,
+            "has_data": slug in known,
             "note": note,
         }
 
@@ -417,15 +437,15 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
 
     # 优先级：有评测数据 > 未废弃 > 名称精确 > 发布更新
     # （AA 上存在同名却无数据的条目，故以"有数据"为第一优先级）
-    with_data = [c for c in cands if c["slug"] in by_slug]
+    with_data = [c for c in cands if c["slug"] in known]
     live_data = [c for c in with_data if not c["deprecated"]]
     if live_data:
-        if primary["slug"] not in by_slug or primary["deprecated"]:
+        if primary["slug"] not in known or primary["deprecated"]:
             newer = sorted([c for c in live_data if _is_date_sibling(c)], key=lambda c: c["date"], reverse=True)
             if newer:
                 chosen = newer[0]
                 note = (
-                    f"同名版本《{primary['name']}》（{primary['date'] or '日期未知'}）已废弃或清单里无数据，"
+                    f"同名版本《{primary['name']}》（{primary['date'] or '日期未知'}）已废弃或无评测数据，"
                     f"自动改用最新迭代《{chosen['name']}》（{chosen['date']}）"
                 )
     elif with_data:
@@ -434,7 +454,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
             note = f"《{chosen['name']}》已标记废弃，但同名条目中只有它带评测数据"
     elif [c for c in cands if not c["deprecated"]]:
         chosen = sorted([c for c in cands if not c["deprecated"]], key=lambda c: c["date"], reverse=True)[0]
-        note = f"该模型在清单里暂无数据，已匹配《{chosen['name']}》，各项按缺失处理"
+        note = f"该模型暂无评测数据，已匹配《{chosen['name']}》，各项按缺失处理"
 
     if chosen["kind"] in ("prefix", "fuzzy") and note is None:
         note = f"按{'前缀' if chosen['kind'] == 'prefix' else '模糊'}匹配到《{chosen['name']}》，如有误请在 config 里指定 aa_slug"
@@ -448,7 +468,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], by_slug: dict) -> dict:
         "kind": chosen["kind"],
         "deprecated": chosen["deprecated"],
         "release_date": chosen["date"] or None,
-        "has_data": chosen["slug"] in by_slug,
+        "has_data": chosen["slug"] in known,
         "note": note,
     }
 
@@ -495,7 +515,7 @@ def to_percent(value, scale: str, universe: list[float] | None = None,
     return round(v, 2)
 
 
-def load_elo_refs(by_slug: dict[str, dict]) -> dict[str, float]:
+def load_elo_refs(entries: dict[str, dict[str, dict]]) -> dict[str, float]:
     """读取 bench.ELO_REFS 里各参照模型当次的 Elo。
 
     参照模型与 config 无关（默认就在）；缺一个就中止——那一维没有零点，也就没有刻度。
@@ -503,32 +523,34 @@ def load_elo_refs(by_slug: dict[str, dict]) -> dict[str, float]:
     refs: dict[str, float] = {}
     problems: list[str] = []
     for key, slug in bench.ELO_REFS.items():
-        obj = by_slug.get(slug)
         spec = bench.active(key)
+        obj = (entries.get(spec.id) or {}).get(slug)
         v = dig(obj, spec.field) if obj else None
         if isinstance(v, (int, float)):
             refs[key] = float(v)
         else:
-            problems.append(f"  {key}: 参照 {slug}（字段 {spec.field}）取不到 Elo")
+            problems.append(f"  {key}: 参照 {slug}（接口 {spec.api} 字段 {spec.field}）取不到 Elo")
     if problems:
         raise BenchError("Elo 参照模型不可用，本次不产出：\n" + "\n".join(problems))
     return refs
 
 
-def build_scores(cfg: dict, by_slug: dict[str, dict], releases: list[dict],
+def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[dict],
                  warnings: list[str], elo_refs: dict[str, float] | None = None) -> dict:
-    """把配置里的模型逐个映射到清单里的模型对象，按 bench.SLOTS 抽取各项指标。
+    """把配置里的模型逐个映射到 AA 条目，按 bench.SLOTS 逐槽位抽取指标。
 
-    只读当前启用条目的字段，不做跨版本回退；取不到即视为缺失。
+    每个槽位只读它自己那个评测接口的条目，只读当前启用条目的字段，
+    不做跨版本回退；取不到即视为缺失。
     """
     rel_by_slug = {r["slug"]: r for r in releases}
+    known = known_slugs(entries)
 
     result = {}
     for cm in cfg["models"]:
         if not cm.get("enabled", True):
             continue
         name = cm["name"]
-        match = resolve_slug(cm, releases, by_slug)
+        match = resolve_slug(cm, releases, known)
         slug = match["slug"]
         record = {
             "name": name,
@@ -545,12 +567,12 @@ def build_scores(cfg: dict, by_slug: dict[str, dict], releases: list[dict],
         if match["note"]:
             warnings.append(f"{name}: {match['note']}")
 
-        obj = by_slug.get(slug) if slug else None
-        if slug and obj is None:
-            warnings.append(f"{name}: 清单里没有《{match['name']}》（{slug}）的条目")
+        if slug and slug not in known:
+            warnings.append(f"{name}: 本次拉取的评测数据里没有《{match['name']}》（{slug}）")
 
         for slot in bench.SLOTS:
             spec = bench.active(slot.key)
+            obj = (entries.get(spec.id) or {}).get(slug) if slug else None
             raw = None
             if obj:
                 v = dig(obj, spec.field)
@@ -655,18 +677,19 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
     }
 
 
-def check_active_fields(objects: dict[str, dict]) -> None:
-    """当前口径的字段若在对象集合里命中 0，说明这一列取不到任何值。
+def check_active_fields(entries: dict[str, dict[str, dict]]) -> None:
+    """当前口径的字段若在它自己的评测数据里命中 0，说明这一列取不到任何值。
 
     只陈述命中情况，不推断原因（可能是字段改名、代码笔误、评测下线等）。
     """
     problems: list[str] = []
     for slot in bench.SLOTS:
         spec = bench.active(slot.key)
+        objects = entries.get(spec.id) or {}
         hit, total, siblings = bench.coverage(objects, spec.field)
         if hit:
             continue
-        line = f"  {slot.key}: {spec.id}  字段 {spec.field}  命中 0/{total}"
+        line = f"  {slot.key}: {spec.id}  接口 {spec.api} 字段 {spec.field}  命中 0/{total}"
         if siblings:
             line += "；同前缀字段命中：" + "、".join(f"{k} {v}/{total}" for k, v in siblings.items())
         problems.append(line)
@@ -674,22 +697,21 @@ def check_active_fields(objects: dict[str, dict]) -> None:
         raise BenchError("以下槽位在当前口径下命中 0，本次不产出：\n" + "\n".join(problems))
 
 
-def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], dict[str, dict]]:
-    """拉取模型目录，返回 (发布列表, slug -> 清单模型对象)。供 update.py 校验模型名使用。
+def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], set[str]]:
+    """拉取模型目录，返回 (发布列表, 有评测数据的 slug 集合)。供 update.py 校验模型名使用。
 
-    发布目录来自 /models 页（名字解析用），模型数据来自清单（判断"有没有数据"用）。
+    发布目录来自 /models 页（名字解析用），"有没有数据"以本次拉到的评测数据为准。
     """
     session = _session(cfg, use_proxy)
     text = _inflate(fetch_page(cfg, session, cfg["source"]["list_path"]))
     releases = _slice_array(text, '"releases":[') or []
     if not releases:
         raise ScrapeError("未解析到发布目录（AA 页面结构可能已变更）")
-    by_slug = fetch_manifest_models(cfg, session, fetch_manifest_ref(cfg, session))
-    return releases, by_slug
+    return releases, known_slugs(fetch_bench_entries(cfg, session))
 
 
 def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
-    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError / BenchError / ManifestError。"""
+    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError / BenchError。"""
     bench.validate()
     session = _session(cfg, use_proxy)
     src = cfg["source"]
@@ -706,28 +728,23 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     if verbose:
         log(f"  解析到 {len(releases)} 条发布目录")
 
-    # 评测页：读清单引用（各评测页引用同一份清单）
-    if verbose:
-        log(f"→ 拉取 {src['base_url']}{src['manifest_page']} ...")
-    ref = fetch_manifest_ref(cfg, session)
+    # 每个评测一个接口：拉当前启用的条目，以及注册表内可能更新的同族条目（供版本巡检）
+    entries = fetch_bench_entries(cfg, session, verbose=verbose)
     task_counts = bench.task_counts()
     if verbose and task_counts:
         log("  任务数（bench.py 记录）：" + "、".join(f"{k} {v}" for k, v in task_counts.items()))
 
-    # 全量模型（含各变体）只从清单取
-    by_slug = fetch_manifest_models(cfg, session, ref, verbose=verbose)
-
     warnings: list[str] = []
-    elo_refs = load_elo_refs(by_slug)
-    check_active_fields(by_slug)
-    models = build_scores(cfg, by_slug, releases, warnings, elo_refs=elo_refs)
+    elo_refs = load_elo_refs(entries)
+    check_active_fields(entries)
+    models = build_scores(cfg, entries, releases, warnings, elo_refs=elo_refs)
 
     versions = bench.versions()
     index_ver = detect_index_version(text)
     if index_ver:
         versions = {"index": index_ver, **versions}
     focus = {rec["aa_slug"] for rec in models.values() if rec.get("aa_slug")}
-    warnings.extend(bench.audit(text, by_slug, focus))
+    warnings.extend(bench.audit(text, entries, focus))
 
     creators = {
         (rec.get("creator") or {}).get("slug"): (rec.get("creator") or {}).get("logo")
@@ -741,8 +758,8 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "source": f"{src['base_url']}{src['list_path']}",
         "via_proxy": bool(proxies_of(cfg)),
-        "universe_size": len(by_slug),
-        "manifest_path": ref.path,
+        "universe_size": len(known_slugs(entries)),
+        "eval_apis": sorted({bench.BENCHMARKS[bid].api for bid in entries}),
         "task_counts": task_counts,
         "bench_versions": versions,
         "elo_refs": {
@@ -853,9 +870,7 @@ def main(argv=None) -> int:
         log("=" * 70)
         return 3
     except ScrapeError as e:
-        return fail(str(e), "可能是代理不通，或 AA 页面结构变更")
-    except manifest.ManifestError as e:
-        return fail(str(e), "清单的引用 / 密文 / 结构可能已变更（见 manifest.py）")
+        return fail(str(e), "可能是代理不通，或 AA 页面 / 接口结构变更")
 
     write_raw(payload)
     save_snapshot(payload)

@@ -5,11 +5,9 @@
 
 产出：
 
-- `WaitingLi的AI模型评分榜.html` — 内联图表库，双击即开，可直接发邮件或微信
+- `WaitingLi的AI模型评分榜.html` — 内联图表库，双击即开
 - `docs/index.html` — 图表库走 CDN 的轻量版，提交后 GitHub Pages 自动发布
-- 勾选模型与维度实时重绘雷达图 / 分组柱状图；深色模式跟随系统；窄屏下表格横向滑动
-
-> 本项目不复跑测试。分数是对已发布评测数据的二次加权，重视"没有短板"而非单项刷分。
+- 勾选模型与维度实时重绘雷达图 / 分组柱状图；深色模式跟随系统
 
 ## 快速开始
 
@@ -48,7 +46,7 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 | 改标题与开篇说明 | `content.py` | `python exporter.py` |
 
 - `weights` 的键必须与评分因子一致（FC / TB / Auto / Brief / Lang），不一致启动即报错
-- 评测口径（用哪个 benchmark、哪个版本、对应清单里哪个字段、Elo 参照模型）统一在 `bench.py`
+- 评测口径（用哪个 benchmark、哪个版本、对应评测接口里哪个字段、Elo 参照模型）统一在 `bench.py`
 
 ## 评分方法
 

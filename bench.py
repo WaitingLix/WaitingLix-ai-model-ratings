@@ -7,8 +7,10 @@
     由 ``Bench.id`` 生成，版本变化必然改变 id。``family`` 是显示名，不参与拼 id。
   * 换 benchmark 时新增一条并把槽位指过去，槽位只声明当前指向哪个条目。
   * 槽位（表格的一列）与具体条目解耦：槽位是页面契约，条目是可替换的内容。
-  * ``field`` 是**清单里的字段路径**（见 manifest.py）：全量模型数据只在清单里，
-    页面内嵌数据只含默认展示的那部分模型，因此取数一律读清单。
+  * ``api`` 是该评测在 AA 评测接口里的 slug，取数走
+    ``/api/evaluations/{api}/models``（见 scraper.fetch_eval_models）。
+  * ``field`` 是**该评测接口条目里**的字段路径，点号分隔（如 ``judged.scores.literate``）：
+    每个评测一个接口，条目里 ``score`` 就是该评测的原始分，少数评测有更细的子字段。
   * ``tasks`` 是该评测版本的任务数，与 (slug, version) 绑定写死：版本固定时任务数
     不会变，而换版本 / 换 benchmark 本来就要改这一行，所以不需要从页面巡检。
     0 表示未记录（该评测不参与按任务数换算的指标）。
@@ -21,6 +23,7 @@
     active()     槽位 -> 条目
     versions()   页头/元数据用的 family -> version 映射
     task_counts()  当前启用条目 id -> 任务数（未记录的条目不在其中）
+    fetch_targets()  本次需要拉取数据的条目（启用的 + 可能更新的同族条目）
     audit()      版本巡检，返回事实性提示
     coverage()   某字段在给定对象集合中的命中情况
 """
@@ -38,7 +41,8 @@ class ConfigError(RuntimeError):
 class Bench:
     """一个具体的评测口径：(slug, version) 的唯一组合，id 由两者拼成。
 
-    field     清单里的字段路径，点号分隔（如 ``briefcaseBreakdown.elo``）
+    api       该评测在 AA 评测接口里的 slug（``/api/evaluations/{api}/models``）
+    field     该评测接口条目里的字段路径，点号分隔（如 ``judged.scores.literate``）
     site_fmt  页头写法，{v} 为版本号；空字符串表示不在页头展示
     tasks     该版本的任务数；0 表示未记录
     """
@@ -46,6 +50,7 @@ class Bench:
     slug: str
     family: str
     version: str
+    api: str
     field: str
     scale: str
     order: int  # 同一 family 内的代际序号，仅用于判断"有没有更新的"
@@ -62,22 +67,22 @@ class Bench:
 BENCHMARKS: dict[str, Bench] = {
     b.id: b
     for b in (
-        Bench("frontiercode", "FrontierCode", "2.0", "frontierCode20", "fraction", 20,
+        Bench("frontiercode", "FrontierCode", "2.0", "frontiercode-2-0", "score", "fraction", 20,
               site_fmt="FrontierCode-AA {v}", tasks=132),
-        Bench("frontiercode", "FrontierCode", "1.0", "frontierCode", "fraction", 10,
+        Bench("frontiercode", "FrontierCode", "1.0", "frontiercode", "score", "fraction", 10,
               site_fmt="FrontierCode-AA {v}"),
-        Bench("terminalbench", "Terminal-Bench", "4.1", "terminalBench41", "fraction", 41,
+        Bench("terminalbench", "Terminal-Bench", "4.1", "terminalbench-4-1", "score", "fraction", 41,
               site_fmt="Terminal-Bench {v}", tasks=66),
-        Bench("terminalbench", "Terminal-Bench", "4.0", "terminalBench40", "fraction", 40,
+        Bench("terminalbench", "Terminal-Bench", "4.0", "terminalbench-4-0", "score", "fraction", 40,
               site_fmt="Terminal-Bench {v}"),
-        Bench("automationbench", "AutomationBench", "AA", "automationBenchPartialScore", "fraction", 1,
+        Bench("automationbench", "AutomationBench", "AA", "automationbench-aa", "score", "fraction", 1,
               tasks=657),
-        Bench("briefcase", "Briefcase", "1.1", "briefcaseBreakdown.elo", "elo_div20", 11,
+        Bench("briefcase", "Briefcase", "1.1", "aa-briefcase", "score", "elo_div20", 11,
               site_fmt="AA-Briefcase v{v}", tasks=91),
-        Bench("personalitybench.literate", "PersonalityBench", "1.0",
-              "personalityBenchBreakdown.judged.scores.literate", "elo_div20", 10),
-        Bench("personalitybench.scannable", "PersonalityBench", "1.0",
-              "personalityBenchBreakdown.judged.scores.scannable", "elo_div20", 10),
+        Bench("personalitybench.literate", "PersonalityBench", "1.0", "aa-personalitybench",
+              "judged.scores.literate", "elo_div20", 10),
+        Bench("personalitybench.scannable", "PersonalityBench", "1.0", "aa-personalitybench",
+              "judged.scores.scannable", "elo_div20", 10),
     )
 }
 
@@ -167,6 +172,22 @@ def task_counts() -> dict[str, int]:
     return out
 
 
+def fetch_targets() -> tuple[Bench, ...]:
+    """本次需要拉取数据的条目：当前启用的，加上注册表内可能更新的同族条目。
+
+    后者供 audit() 做版本巡检。更旧的同族条目不拉：它们对本次产出没有任何影响，
+    白白多打一次接口。
+    """
+    need: dict[str, Bench] = {}
+    for slot in SLOTS:
+        cur = active(slot.key)
+        need[cur.id] = cur
+        for b in BENCHMARKS.values():
+            if b.family == cur.family and b.order > cur.order:
+                need[b.id] = b
+    return tuple(need.values())
+
+
 def validate() -> None:
     """检查口径配置是否自洽。所有问题一次列出，不做猜测性修正。"""
     problems: list[str] = []
@@ -174,6 +195,8 @@ def validate() -> None:
     for key, b in BENCHMARKS.items():
         if key != b.id:
             problems.append(f"条目键 {key} 与条目自身的 id {b.id} 不一致")
+        if not b.api:
+            problems.append(f"{b.id}: 未指定评测接口 slug")
         if not b.field:
             problems.append(f"{b.id}: 未指定字段")
         if b.scale not in ("fraction", "percent", "elo_div20"):
@@ -181,11 +204,13 @@ def validate() -> None:
         if not isinstance(b.tasks, int) or isinstance(b.tasks, bool) or b.tasks < 0:
             problems.append(f"{b.id}: tasks 应为非负整数，当前 {b.tasks!r}")
 
-    measured: dict[tuple[str, str, str], str] = {}
+    measured: dict[tuple[str, str, str, str], str] = {}
     for b in BENCHMARKS.values():
-        combo = (b.family, b.version, b.field)
+        combo = (b.family, b.version, b.api, b.field)
         if combo in measured:
-            problems.append(f"{b.id} 与 {measured[combo]} 是同一测量（{b.family} {b.version} / {b.field}）")
+            problems.append(
+                f"{b.id} 与 {measured[combo]} 是同一测量（{b.family} {b.version} / {b.api} / {b.field}）"
+            )
         measured[combo] = b.id
 
     seen: dict[str, str] = {}
@@ -271,10 +296,14 @@ def coverage(objects: dict[str, dict], field: str) -> tuple[int, int, dict[str, 
     return hit, total, dict(sorted(siblings.items()))
 
 
-def audit(text: str, objects: dict[str, dict], focus_slugs: set[str] | None = None) -> list[str]:
-    """版本巡检：只报告观察到的事实，不判断原因，也不改变当前口径。"""
+def audit(text: str, entries: dict[str, dict[str, dict]],
+          focus_slugs: set[str] | None = None) -> list[str]:
+    """版本巡检：只报告观察到的事实，不判断原因，也不改变当前口径。
+
+    entries    条目 id -> (slug -> 该评测接口的条目对象)，由 scraper 拉取
+    focus_slugs 本次关心的模型 slug（一般是配置里解析出来的那些）
+    """
     facts: list[str] = []
-    focus = {s for s in (focus_slugs or set()) if s in objects}
 
     # 1) 注册表内是否有更新的同族条目
     for slot in SLOTS:
@@ -283,14 +312,16 @@ def audit(text: str, objects: dict[str, dict], focus_slugs: set[str] | None = No
         if not newer:
             continue
         best = max(newer, key=lambda b: b.order)
+        objects = entries.get(best.id) or {}
         hit, total, _ = coverage(objects, best.field)
         line = (
             f"{slot.key}: 当前 {cur.id}（字段 {cur.field}）；注册表内另有更新的同族条目 "
-            f"{best.id}（字段 {best.field}），本次未启用；该字段目录命中 {hit}/{total}"
+            f"{best.id}（接口 {best.api} 字段 {best.field}），本次未启用；该字段命中 {hit}/{total}"
         )
+        focus = {s for s in (focus_slugs or set()) if s in objects}
         if focus:
             fh = sum(1 for s in focus if isinstance(_dig(objects[s], best.field), (int, float)))
-            line += f"，清单命中 {fh}/{len(focus)}"
+            line += f"，本次关注模型命中 {fh}/{len(focus)}"
         facts.append(line)
 
     # 2) 站点 Index 描述里声明的版本

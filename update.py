@@ -59,7 +59,7 @@ def cmd_check(names: list[str] | None = None) -> int:
     """校验名字能否对上 AA，并显示会匹配到哪个版本。"""
     cfg = load_cfg()
     try:
-        releases, objects = scraper.fetch_catalog(cfg)
+        releases, known = scraper.fetch_catalog(cfg)
     except Exception as e:
         print(f"[无法校验] {e}")
         return 1
@@ -70,12 +70,12 @@ def cmd_check(names: list[str] | None = None) -> int:
     bad = 0
     for n in targets:
         cm = next((m for m in cfg["models"] if m["name"] == n), {"name": n, "aa_slug": None, "aliases": []})
-        r = scraper.resolve_slug(cm, releases, objects)
+        r = scraper.resolve_slug(cm, releases, known)
         if not r["slug"]:
             print(f"{n:<24}{'✗ 未找到':<36}{'—':<12}需手动指定 aa_slug")
             bad += 1
             continue
-        state = "已废弃" if r["deprecated"] else ("有数据" if r["has_data"] else "需抓详情页")
+        state = "已废弃" if r["deprecated"] else ("有数据" if r["has_data"] else "无评测数据")
         print(f"{n:<24}{r['name'][:34]:<36}{(r['release_date'] or '—'):<12}{state}")
         if r["note"]:
             bad += 1
@@ -93,10 +93,10 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
         if not force:
             return 1
 
-    releases, objects = [], {}
+    releases, known = [], set()
     if not force or slug:
         try:
-            releases, objects = scraper.fetch_catalog(cfg)
+            releases, known = scraper.fetch_catalog(cfg)
         except Exception as e:
             print(f"[校验失败] {e}")
             if not force:
@@ -142,7 +142,7 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
             print(f'  确认无误可指定：python update.py add "{n}" --slug <slug>')
             continue
 
-        r = scraper.resolve_slug(cm, releases, objects)
+        r = scraper.resolve_slug(cm, releases, known)
         ambiguous = len(cands) > 1 and r["kind"] != "exact"
         if ambiguous:
             _print_candidates(n, cands)
