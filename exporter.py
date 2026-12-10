@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 import bench  # noqa: E402
 import content  # noqa: E402
+import scatter  # noqa: E402
 import table  # noqa: E402
 
 RESULTS_PATH = ROOT / "data" / "results.json"
@@ -79,8 +80,7 @@ h1{font-size:2rem; line-height:1.3; margin:0 0 8px; letter-spacing:-.02em}
 }
 .theme-btn:hover{border-color:var(--accent)}
 .card{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:24px 26px; margin-bottom:22px}
-.card h2{font-size:1.06rem; margin:0 0 16px; letter-spacing:.01em; display:flex; align-items:baseline; gap:10px; flex-wrap:wrap}
-.h2-sub{font-size:.78rem; font-weight:400; color:var(--muted)}
+.card h2{font-size:1.06rem; margin:0 0 16px; letter-spacing:.01em}
 .intro p{margin:0 0 14px; font-size:.94rem; color:var(--ink)}
 .intro .intro-lead{font-size:.98rem}
 .intro ol{margin:0 0 14px; padding-left:1.35em}
@@ -119,7 +119,6 @@ code{background:var(--chipbg); padding:1px 5px; border-radius:4px; font-size:.85
   .stamp{font-size:.76rem; padding:4px 10px; margin-top:10px}
   .card{padding:16px 14px; border-radius:12px; margin-bottom:16px}
   .card h2{font-size:1rem; margin-bottom:12px}
-  .h2-sub{flex-basis:100%; margin-top:2px}
   .intro p,.intro li{font-size:.92rem; line-height:1.95}
   .intro .intro-lead{font-size:.95rem}
   .chips{gap:7px}
@@ -300,6 +299,8 @@ CHART_JS = r"""
     btn.title = t === 'dark' ? '切换到浅色' : '切换到深色';
     try { localStorage.setItem('amr-theme', t); } catch(e) {}
     draw();
+    // 散点图模块自己读 CSS 变量配色，通知它跟着重绘
+    window.dispatchEvent(new CustomEvent('amr-theme'));
   }
   btn.addEventListener('click', function(){
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
@@ -425,7 +426,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
 <meta name="color-scheme" content="light dark">
 <title>{html.escape(content.TITLE)} · {data_time}</title>
 <meta name="description" content="{html.escape(content.SUBTITLE)}">
-<style>{table.CSS_LIGHT}{CSS}</style>
+<style>{table.CSS_LIGHT}{CSS}{scatter.CSS}</style>
 </head>
 <body>
 <div class="wrap">
@@ -449,17 +450,22 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     <h2>综合排名</h2>
     {table.render(models)}
     <p class="scroll-hint">← 左右滑动查看全部维度 →</p>
-    <p class="note">总分区间 0–100：各项先归一到 0–100，再取加权几何平均；FC 权重 0.40，其余各 0.15。
+    <p class="note">总分区间 0–100：各项先归一到 0–100，再取加权几何平均。
     Briefcase 与 Personality 原始值是 Elo，折算为“相对参照模型的胜率”（400 分差 = 10:1 胜算），故 50 表示与参照模型五五开。
     {ref_sentence}</p>
     {miss_note}
   </section>
 
+  <section class="card sc-card">
+    <h2>{html.escape(content.USAGE_TITLE)}</h2>
+    {scatter.render(models, content.USAGE_NOTE)}
+  </section>
+
   <section class="card">
-    <h2>多维对比 <span class="h2-sub">勾选模型与维度，图表即时重绘</span></h2>
+    <h2>多维对比</h2>
     <div class="pickers">
       <div>
-        <div class="pick-t">模型（最多 8 个，默认前 5 名）</div>
+        <div class="pick-t">模型（最多 8 个）</div>
         <div class="chips" id="m-pick"></div>
       </div>
       <div>
@@ -474,20 +480,20 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     </div>
     <div id="viz-radar"></div>
     <div id="viz-bar" style="display:none"></div>
-    <p class="note">Lang = √(Literate × Scannable)。点击图例可单独隐藏某条；雷达半径 0–100。</p>
+    <p class="note">Lang = √(Literate × Scannable)。</p>
   </section>
 
   <footer>
     数据源：Artificial Analysis（<a href="https://artificialanalysis.ai">artificialanalysis.ai</a>），
     版权归其所有，本页仅为个人研究用途的二次加工。<br>
     评分公式：<code>Score = FC^0.40 × TB^0.15 × Auto^0.15 × Brief^0.15 × Lang^0.15</code><br>
-    {ver_txt}数据更新 {data_time}　·　页面导出 {build_time}<br>
-    图表库 Plotly.js（MIT）　·　数据 © Artificial Analysis　·　由 WaitingLi 生成
+    {ver_txt}图表库 Plotly.js（MIT）
   </footer>
 </div>
 {plotly_tag}
 <script type="application/json" id="viz-data">{viz_json}</script>
 <script>{CHART_JS}</script>
+<script>{scatter.JS}</script>
 
 <script type="text/plain" id="third-party-notices">
 plotly.js - https://github.com/plotly/plotly.js

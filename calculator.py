@@ -12,6 +12,8 @@ calculator.py — 核心打分逻辑
     Elo 项 = 相对参照模型的胜率（参照见 bench.ELO_REFS），中位水平落在 50。
     缺失数据按 0 处理，总分随之为 0。
 
+三项数据（每任务成本 / 输出 token / 耗时）由 usage.py 换算后挂在每行上。
+
 用法:
     python calculator.py            # 读取 data/raw.json -> 写出 data/results.json
 """
@@ -30,6 +32,7 @@ RAW_PATH = DATA_DIR / "raw.json"
 RESULTS_PATH = DATA_DIR / "results.json"
 
 import bench  # noqa: E402
+import usage  # noqa: E402
 
 DIMS = tuple(s.key for s in bench.SLOTS)
 def load_json(path: Path) -> dict:
@@ -46,12 +49,11 @@ def load_raw() -> tuple[dict, Path]:
 def display_label(name: str, aa_name: str | None) -> str:
     """显示名：AA 名称比配置名多出的「版本/日期后缀」自动带上，
     让 DeepSeek V4.1 Flash 显示成 DeepSeek V4.1 Flash 1017，与官网一致。
-    仅标点差异（GLM-5.4 / MiMo-V2.6-Pro）不改，避免列表风格混乱。"""
+    只接纯数字/点号后缀（如 1017、1103）。"""
     if not aa_name:
         return name
     if aa_name.lower().startswith(name.lower()) and len(aa_name) > len(name):
         extra = aa_name[len(name):].strip(" -_()")
-        # 只接纯数字/点号后缀（如 1017、1103），避免把 (Max) 之类档位名带进来
         if re.fullmatch(r"[\d.]+", extra or ""):
             return f"{name} {extra}"
     return name
@@ -68,6 +70,9 @@ def compute(raw: dict, cfg: dict) -> dict:
     notes = []
     if abs(total_w - 1.0) > 1e-6:
         notes.append(f"权重合计为 {total_w:.4f}，不等于 1.0，已按配置原样计算。")
+
+    # 三项数据按参与槽位的评分权重加权平均，不另设权重
+    usage_weights = {k: weights[k] for k in bench.USAGE_SLOTS}
 
     models_out = []
 
@@ -109,6 +114,7 @@ def compute(raw: dict, cfg: dict) -> dict:
                 "score": round(score, 2),
                 "missing": rec.get("missing", []),
                 "partial": bool(rec.get("missing")),
+                "usage": usage.compute(rec.get("usage"), usage_weights),
             }
         )
 

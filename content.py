@@ -36,6 +36,11 @@ CLOSING = (
     "综合表现最均衡、最没有硬伤的模型，才是这套标准的首选。"
 )
 
+# 成本 / 输出 token / 耗时三项在页面上的标题与脚注
+USAGE_TITLE = "成本与效率"
+USAGE_NOTE = "一般而言，AA 的成本是按官方 API 的按量计费价计算，DeepSeek 取的是高峰价。"
+
+
 def intro_html() -> str:
     """返回说明区的 HTML 片段（class 由页面各自定义样式）。"""
     items = "".join(

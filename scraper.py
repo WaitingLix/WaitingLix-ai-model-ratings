@@ -17,8 +17,10 @@ scraper.py — 从 Artificial Analysis 抓取模型评测数据
   * 模型数据一律取自 **AA 的评测接口** ``/api/evaluations/{slug}/models``：每个评测一个
     明文 JSON 接口，返回该评测下全部模型变体（含分数）。取哪个接口、读条目里哪个字段，
     统一由 bench.py 的条目声明（``Bench.api`` / ``Bench.field``）。
-  * 任务数写在 bench.py 的条目里（与 slug@version 绑定），不抓取、不巡检。
+  * 任务数写在 bench.py 的条目里（与 slug@version 绑定）。
   * /models 页仍用于两件事：发布目录（名字 -> slug 解析）与站点版本描述巡检。
+  * 输出速度取自加密清单：从 ``source.manifest_page`` 读引用后下载解密（见 manifest.py），
+    按变体 id 与接口条目对齐。
 
 设计要点:
   * AA 页面是 Next.js SSR，数据压在内嵌的 self.__next_f.push 里，requests 即可解析。
@@ -51,6 +53,7 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 import bench  # noqa: E402
+import manifest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -197,6 +200,11 @@ def dig(obj, path: str):
     return cur
 
 
+def _num(v):
+    """只认数值，bool 与其它类型一律当作没有。"""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 # --------------------------------------------------------------------------- #
 # 抓取 + 解析
 # --------------------------------------------------------------------------- #
@@ -297,6 +305,35 @@ def fetch_json(cfg: dict, session: requests.Session, path: str):
         return r.json()
     except ValueError as e:
         raise ScrapeError(f"{path} 返回的不是合法 JSON（{e}）") from e
+
+
+def fetch_bytes(cfg: dict, session: requests.Session, path: str) -> bytes:
+    """抓一个静态资源（清单密文），只校验状态码与是否为空。"""
+    r = _request(cfg, session, path, lambda x: x.status_code == 200 and bool(x.content))
+    return r.content
+
+
+# --------------------------------------------------------------------------- #
+# 加密清单：只取输出速度
+# --------------------------------------------------------------------------- #
+def fetch_output_speeds(cfg: dict, session: requests.Session,
+                        verbose: bool = False) -> dict[str, float]:
+    """读清单引用 -> 下载 -> 解密，返回 变体 id -> 输出速度（token/秒）。
+
+    引用只能从页面现读：path 带哈希、key 随之变化，写死会拿到过期或错配的文件。
+    """
+    path = (cfg["source"].get("manifest_page") or "").strip()
+    if not path.startswith("/"):
+        raise ScrapeError("config.json 的 source.manifest_page 未配置（应形如 /leaderboards/models）")
+    if verbose:
+        log(f"→ 拉取 {cfg['source']['base_url'].rstrip('/')}{path} ...")
+    ref = manifest.read_ref(_inflate(fetch_page(cfg, session, path)))
+    if verbose:
+        log(f"→ 拉取清单 {ref.path} ...")
+    speeds = manifest.parse_speeds(fetch_bytes(cfg, session, ref.path), ref)
+    if verbose:
+        log(f"  清单含 {len(speeds)} 个带输出速度的模型变体")
+    return speeds
 
 
 # --------------------------------------------------------------------------- #
@@ -477,7 +514,7 @@ def resolve_slug(cfg_model: dict, releases: list[dict], known: set[str]) -> dict
 # 评测版本
 # --------------------------------------------------------------------------- #
 def detect_index_version(text: str) -> str | None:
-    """站点 Index 的版本号，仅用于页头展示；解析不到就不写，不做猜测。"""
+    """站点 Index 的版本号，仅用于页头展示；解析不到就不写。"""
     m = re.search(r"Intelligence Index v([\d.]+)", text)
     return m.group(1) if m else None
 
@@ -489,7 +526,7 @@ def to_percent(value, scale: str, universe: list[float] | None = None,
                ref_elo: float | None = None):
     """原始值 -> 0-100。scale: fraction / percent / elo_div20 / elo_percentile
 
-    elo_div20 若给了 ref_elo，则换算成"相对参照模型的胜率"，而不是除以 20。
+    elo_div20 若给了 ref_elo，则换算成"相对参照模型的胜率"。
     """
     if value is None:
         return None
@@ -518,7 +555,7 @@ def to_percent(value, scale: str, universe: list[float] | None = None,
 def load_elo_refs(entries: dict[str, dict[str, dict]]) -> dict[str, float]:
     """读取 bench.ELO_REFS 里各参照模型当次的 Elo。
 
-    参照模型与 config 无关（默认就在）；缺一个就中止——那一维没有零点，也就没有刻度。
+    参照模型默认就在清单里；缺一个就中止——那一维没有零点，也就没有刻度。
     """
     refs: dict[str, float] = {}
     problems: list[str] = []
@@ -536,11 +573,13 @@ def load_elo_refs(entries: dict[str, dict[str, dict]]) -> dict[str, float]:
 
 
 def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[dict],
-                 warnings: list[str], elo_refs: dict[str, float] | None = None) -> dict:
+                 warnings: list[str], elo_refs: dict[str, float] | None = None,
+                 speeds: dict[str, float] | None = None) -> dict:
     """把配置里的模型逐个映射到 AA 条目，按 bench.SLOTS 逐槽位抽取指标。
 
-    每个槽位只读它自己那个评测接口的条目，只读当前启用条目的字段，
-    不做跨版本回退；取不到即视为缺失。
+    每个槽位只读它自己那个评测接口的条目，只读当前启用条目的字段；取不到即视为缺失。
+
+    speeds 是 变体 id -> 输出速度（见 fetch_output_speeds）。
     """
     rel_by_slug = {r["slug"]: r for r in releases}
     known = known_slugs(entries)
@@ -558,7 +597,7 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
             "aa_name": match["name"],
             "match_confidence": match["confidence"],
             "match_kind": match["kind"],
-            "creator": (rel_by_slug.get(slug) or {}).get("creator") or {},
+            "creator": creator_of(entries, slug) or (rel_by_slug.get(slug) or {}).get("creator") or {},
             "release_date": match["release_date"],
             "deprecated": match["deprecated"],
             "metrics": {},
@@ -590,12 +629,75 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
                 "missing": raw is None,
             }
 
+        record["usage"] = build_usage(entries, slug, speeds or {})
+
         if not slug:
             warnings.append(
                 f"{name}: 在 Artificial Analysis 未找到对应模型（模糊最高分 {match['confidence']}）-> 全部维度按 0 计入"
             )
         result[name] = record
     return result
+
+
+# --------------------------------------------------------------------------- #
+# 三项数据（成本 / 输出 token / 耗时）的原始量
+# --------------------------------------------------------------------------- #
+# 只存接口条目里的原始数值，换算与汇总在 calculator.py；字段名由 bench.py 统一声明。
+
+
+def creator_of(entries: dict[str, dict[str, dict]], slug: str | None) -> dict:
+    """评测接口条目里的厂商信息（含主题色，发布目录里没有颜色）。
+
+    同一 slug 在各接口里的厂商信息一致，取第一个有值的即可。
+    """
+    if not slug:
+        return {}
+    for slot in bench.SLOTS:
+        obj = (entries.get(bench.active(slot.key).id) or {}).get(slug)
+        creator = (obj or {}).get("creator")
+        if isinstance(creator, dict) and creator:
+            return creator
+    return {}
+
+
+def build_usage(entries: dict[str, dict[str, dict]], slug: str | None,
+                speeds: dict[str, float]) -> dict[str, dict]:
+    """按 bench.USAGE_SLOTS 抽取三项数据的原始量，返回 槽位 -> 原始量。
+
+    token 与缓存 token 读的是该槽位分数所用的同一个条目对象；
+    单价与输出速度按该条目的变体 id 去取，取不到留 None。
+    """
+    if not slug:
+        return {}
+
+    price_spec = bench.active(bench.PRICE_SLOT)
+    price_by_id = {
+        obj["id"]: obj
+        for obj in (entries.get(price_spec.id) or {}).values()
+        if isinstance(obj, dict) and obj.get("id")
+    }
+
+    out: dict[str, dict] = {}
+    for key in bench.USAGE_SLOTS:
+        spec = bench.active(key)
+        obj = (entries.get(spec.id) or {}).get(slug)
+        if not isinstance(obj, dict):
+            continue
+        variant_id = obj.get("id")
+        price_obj = price_by_id.get(variant_id) if variant_id else None
+
+        tokens = obj.get("tokenCounts")
+        cache = obj.get("evalCacheTokens")
+        row: dict = {"variant_id": variant_id, "entry": spec.id}
+        for f in bench.USAGE_TOKEN_FIELDS:
+            row[f] = _num(tokens.get(f)) if isinstance(tokens, dict) else None
+        for f in bench.USAGE_CACHE_FIELDS:
+            row[f] = _num(cache.get(f)) if isinstance(cache, dict) else None
+        for f in bench.USAGE_PRICE_FIELDS:
+            row[f] = _num(price_obj.get(f)) if isinstance(price_obj, dict) else None
+        row["outputSpeed"] = speeds.get(variant_id) if variant_id else None
+        out[key] = row
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -660,6 +762,8 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
                 "scale": m.get("scale", spec.scale),
                 "missing": raw is None,
             }
+        # 三项原始量原样带过来
+        rec["usage"] = src.get("usage") or {}
         models[name] = rec
 
     return {
@@ -734,10 +838,13 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     if verbose and task_counts:
         log("  任务数（bench.py 记录）：" + "、".join(f"{k} {v}" for k, v in task_counts.items()))
 
+    # 输出速度只在加密清单里，取不到就按抓取失败处理：页面缺一整列不如不产出
+    speeds = fetch_output_speeds(cfg, session, verbose=verbose)
+
     warnings: list[str] = []
     elo_refs = load_elo_refs(entries)
     check_active_fields(entries)
-    models = build_scores(cfg, entries, releases, warnings, elo_refs=elo_refs)
+    models = build_scores(cfg, entries, releases, warnings, elo_refs=elo_refs, speeds=speeds)
 
     versions = bench.versions()
     index_ver = detect_index_version(text)
@@ -869,6 +976,8 @@ def main(argv=None) -> int:
         log("  上一次的页面保持原样。")
         log("=" * 70)
         return 3
+    except manifest.ManifestError as e:
+        return fail(str(e), "清单的引用 / 密文 / 结构可能已变更（见 manifest.py）")
     except ScrapeError as e:
         return fail(str(e), "可能是代理不通，或 AA 页面 / 接口结构变更")
 

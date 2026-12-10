@@ -4,17 +4,15 @@
 
 设计约束：
   * 一个 benchmark 的原子单位是 (slug, version)，id 写作 ``slug@version``，
-    由 ``Bench.id`` 生成，版本变化必然改变 id。``family`` 是显示名，不参与拼 id。
+    由 ``Bench.id`` 生成，版本变化必然改变 id。``family`` 是显示名。
   * 换 benchmark 时新增一条并把槽位指过去，槽位只声明当前指向哪个条目。
   * 槽位（表格的一列）与具体条目解耦：槽位是页面契约，条目是可替换的内容。
   * ``api`` 是该评测在 AA 评测接口里的 slug，取数走
     ``/api/evaluations/{api}/models``（见 scraper.fetch_eval_models）。
   * ``field`` 是**该评测接口条目里**的字段路径，点号分隔（如 ``judged.scores.literate``）：
     每个评测一个接口，条目里 ``score`` 就是该评测的原始分，少数评测有更细的子字段。
-  * ``tasks`` 是该评测版本的任务数，与 (slug, version) 绑定写死：版本固定时任务数
-    不会变，而换版本 / 换 benchmark 本来就要改这一行，所以不需要从页面巡检。
-    0 表示未记录（该评测不参与按任务数换算的指标）。
-  * 这里只描述事实与配置，不做因果推断。告警文本只写"看到了什么"。
+  * ``tasks`` 是该评测版本的任务数，与 (slug, version) 绑定写死。0 表示未记录。
+  * 这里只描述事实与配置。告警文本只写"看到了什么"。
 
 对外接口：
     BENCHMARKS   所有已知条目（含暂未启用的）
@@ -26,6 +24,7 @@
     fetch_targets()  本次需要拉取数据的条目（启用的 + 可能更新的同族条目）
     audit()      版本巡检，返回事实性提示
     coverage()   某字段在给定对象集合中的命中情况
+    USAGE_SLOTS / PRICE_SLOT  三项数据（成本 / 输出 token / 耗时）的口径
 """
 from __future__ import annotations
 
@@ -62,7 +61,7 @@ class Bench:
         return f"{self.slug}@{self.version.lower()}"
 
 
-# 已知条目。未被槽位指向的条目保留在册，可显式启用；不会被自动选用。
+# 已知条目。槽位只指向显式选中的条目，其余保留在册备用。
 # tasks 与 (slug, version) 绑定：换版本或换 benchmark 时顺手改这一行。
 BENCHMARKS: dict[str, Bench] = {
     b.id: b
@@ -113,6 +112,22 @@ ALL_SLOTS: tuple[Slot, ...] = SLOTS + (LANG,)
 # 参与总分合成的因子（Literate / Scannable 先合成 Lang，不单独加权）
 COMPONENTS: tuple[str, ...] = ("FC", "TB", "Auto", "Brief", "Lang")
 
+# --------------------------------------------------------------------------- #
+# 三项数据（每任务成本 / 输出 token / 耗时）的口径
+# --------------------------------------------------------------------------- #
+# 参与三项的槽位。汇总权重直接取 config.json → weights 里这几个槽位的值。
+USAGE_SLOTS: tuple[str, ...] = ("FC", "TB", "Auto", "Brief")
+
+# 单价只有这个槽位的评测接口条目带；其余槽位的成本按变体 id 去它那里取价。
+PRICE_SLOT = "Brief"
+
+# 三项数据在评测接口条目里的字段名（scraper 按这些名字读，calculator 按这些名字算）。
+USAGE_TOKEN_FIELDS: tuple[str, ...] = ("answerTokens", "reasoningTokens")
+USAGE_CACHE_FIELDS: tuple[str, ...] = ("nonCacheInput", "cacheRead", "cacheWrite")
+USAGE_PRICE_FIELDS: tuple[str, ...] = (
+    "price1mInputTokens", "price1mOutputTokens", "cacheHitPrice", "cacheWritePrice",
+)
+
 # Elo 维度的参照模型：把成对判断的 Elo 换算成"对参照模型的胜率"，
 # 让这些维度也有真实零点（0 = 永远赢不了），从而能和通过率一起进几何平均。
 # 参照取各维中位模型，故"典型水平"落在 50。
@@ -143,7 +158,7 @@ VIRTUAL_TWINS: dict[str, dict] = {
 
 
 def active(slot_key: str) -> Bench:
-    """槽位当前指向的条目。找不到就报错，不做任何回退。"""
+    """槽位当前指向的条目。找不到就报错。"""
     slot = next((s for s in SLOTS if s.key == slot_key), None)
     if slot is None:
         raise ConfigError(f"未知槽位：{slot_key}")
@@ -175,8 +190,7 @@ def task_counts() -> dict[str, int]:
 def fetch_targets() -> tuple[Bench, ...]:
     """本次需要拉取数据的条目：当前启用的，加上注册表内可能更新的同族条目。
 
-    后者供 audit() 做版本巡检。更旧的同族条目不拉：它们对本次产出没有任何影响，
-    白白多打一次接口。
+    后者供 audit() 做版本巡检。
     """
     need: dict[str, Bench] = {}
     for slot in SLOTS:
@@ -189,7 +203,7 @@ def fetch_targets() -> tuple[Bench, ...]:
 
 
 def validate() -> None:
-    """检查口径配置是否自洽。所有问题一次列出，不做猜测性修正。"""
+    """检查口径配置是否自洽，所有问题一次列出。"""
     problems: list[str] = []
 
     for key, b in BENCHMARKS.items():
@@ -237,6 +251,18 @@ def validate() -> None:
             b = BENCHMARKS.get(slot.bench)
             if b is None or b.scale != "elo_div20":
                 problems.append(f"ELO_REFS 的键 {key} 指向的条目不是 Elo 标度")
+
+    # 三项数据：槽位要存在、任务数要已记录（否则无法按任务换算）
+    for key in USAGE_SLOTS:
+        slot = next((s for s in SLOTS if s.key == key), None)
+        if slot is None:
+            problems.append(f"USAGE_SLOTS 的键 {key} 不是槽位")
+            continue
+        b = BENCHMARKS.get(slot.bench)
+        if b is not None and not b.tasks:
+            problems.append(f"USAGE_SLOTS 的 {key} 指向的条目 {b.id} 未记录任务数，无法按任务换算")
+    if PRICE_SLOT not in USAGE_SLOTS:
+        problems.append(f"PRICE_SLOT {PRICE_SLOT} 不在 USAGE_SLOTS 里")
 
     if problems:
         raise ConfigError("bench.py 口径配置有误：\n" + "\n".join(f"  {p}" for p in problems))
@@ -298,7 +324,7 @@ def coverage(objects: dict[str, dict], field: str) -> tuple[int, int, dict[str, 
 
 def audit(text: str, entries: dict[str, dict[str, dict]],
           focus_slugs: set[str] | None = None) -> list[str]:
-    """版本巡检：只报告观察到的事实，不判断原因，也不改变当前口径。
+    """版本巡检：只报告观察到的事实。
 
     entries    条目 id -> (slug -> 该评测接口的条目对象)，由 scraper 拉取
     focus_slugs 本次关心的模型 slug（一般是配置里解析出来的那些）

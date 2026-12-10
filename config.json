@@ -17,6 +17,8 @@
   "source": {
     "base_url": "https://artificialanalysis.ai",
     "list_path": "/models",
+    "manifest_page": "/leaderboards/models",
+    "_manifest_note": "输出速度只在加密清单里，接口条目没有。该页内嵌数据给出清单的 path 与 key，每次运行现读，不能写死。",
     "timeout": 45,
     "retries": 2,
     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
