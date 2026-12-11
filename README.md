@@ -46,6 +46,8 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 | 换评测版本        | `bench.py` → `SLOTS` 指向的条目 | `python update.py`                                  |
 | 改标题与开篇说明     | `content.py`               | `python exporter.py`                                |
 | 改散点图外观       | `scatter.py` → `TUNING`    | `python exporter.py`                                |
+| 改排名柱状图外观     | `ranking.py` → `TUNING`    | `python exporter.py`                                |
+| 改厂商色与字色      | `palette.py`               | `python exporter.py`                                |
 
 - `weights` 的键必须与评分因子一致（FC / TB / Auto / Brief / Lang），不一致启动即报错
 - 评测口径（用哪个 benchmark、哪个版本、对应评测接口里哪个字段、Elo 参照模型）统一在 `bench.py`
@@ -65,7 +67,7 @@ Lang  = √(Literate × Scannable)
 Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 各项的权重 w 写在 config.json → weights
 ```
 
-某维在 AA 上没有当前版本的数据时记 0：该行总分随之为 0、必然落在榜尾，页面把该行标红并加 `⚠`。
+某维在 AA 上没有当前版本的数据时记 0：该模型总分随之为 0、必然落在榜尾，页面把该模型标红并加 `⚠`。
 
 ## 常见问题
 

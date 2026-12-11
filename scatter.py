@@ -31,7 +31,6 @@ TUNING = {
         "focus_pad": 4,        # 悬停时该点放大多少（像素）
         "overlap_push": True,  # 点重叠时是否自动错开
         "gap": 3,              # 错开后两个圆点之间留的空隙（像素）
-        "min_contrast": 3,     # 圆点与卡片底色的最低对比度（WCAG 对图形对象的要求）
     },
     # 网格密度
     "grid": {
@@ -286,67 +285,17 @@ JS = r"""
   tipEl.className = 'sc-tip';
   chartEl.appendChild(tipEl);
 
-  // 颜色统一解析成 [r,g,b]：十六进制、rgb()/rgba() 字符串、数组都能吃。
-  function parseColor(c){
-    if(Array.isArray(c)) return c;
-    var s = String(c === undefined || c === null ? '#888' : c).trim();
-    var m = s.match(/^rgba?\(([^)]+)\)$/);
-    if(m) return m[1].split(',').slice(0,3).map(function(v){ return parseFloat(v); });
-    var h = s.replace('#','');
-    if(h.length===3){ h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2]; }
-    return [parseInt(h.substr(0,2),16), parseInt(h.substr(2,2),16), parseInt(h.substr(4,2),16)];
-  }
-  function rgba(c, alpha){
-    return 'rgba(' + parseColor(c).map(Math.round).join(',') + ',' + alpha + ')';
-  }
-  function mix(c, k, base){
-    var a = parseColor(c), b = parseColor(base);
-    return a.map(function(v,i){ return Math.round(v + (b[i]-v)*k); });
-  }
-  function lumOf(a){ return (0.299*a[0] + 0.587*a[1] + 0.114*a[2]) / 255; }
+  var P = AMRPalette;
 
   // 主题色每次绘制现读，深浅色切换后重绘即可跟随
   var INK, MUTED, LINE, LINE2, CARD;
   function readTheme(){
-    var cs = getComputedStyle(document.documentElement);
-    INK = cs.getPropertyValue('--ink').trim() || '#141a22';
-    MUTED = cs.getPropertyValue('--muted').trim() || '#5f6b7a';
-    LINE = cs.getPropertyValue('--line').trim() || '#e4e8ee';
-    LINE2 = cs.getPropertyValue('--line2').trim() || '#eef1f5';
-    CARD = cs.getPropertyValue('--card').trim() || '#ffffff';
+    var t = P.theme();
+    INK = t.ink; MUTED = t.muted; LINE = t.line; LINE2 = t.line2; CARD = t.card;
   }
-  // 圆点是半透明的，编号要按"叠在卡片底色上之后的颜色"挑黑字还是白字
-  function inkOnFill(c){
-    return lumOf(mix(c, 1 - T.dot.fill_alpha, CARD)) > 0.62 ? INK : '#ffffff';
-  }
-
-  // WCAG 的相对亮度与对比度
-  function relLum(a){
-    var c = a.map(function(v){
-      v = v / 255;
-      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-  }
-  function contrast(a, b){
-    var la = relLum(a), lb = relLum(b);
-    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-  }
-  // 圆点按不透明度叠在卡片底色上之后，实际看到的颜色
-  function onCard(c){ return mix(c, 1 - T.dot.fill_alpha, CARD); }
-  // 厂商色与卡片底色的对比度不足 T.dot.min_contrast 时，朝背景的反方向调整：
-  // 深色底提亮、浅色底压暗。判断只看对比度，两种主题同一套规则。
-  function dotColor(c){
-    var base = parseColor(c), card = parseColor(CARD);
-    if(contrast(onCard(base), card) >= T.dot.min_contrast) return base;
-    var target = lumOf(card) > 0.5 ? [0, 0, 0] : [255, 255, 255];
-    var out = base;
-    for(var k = 0.02; k <= 1.0001; k += 0.02){
-      out = mix(base, k, target);
-      if(contrast(onCard(out), card) >= T.dot.min_contrast) break;
-    }
-    return out;
-  }
+  // 圆点是半透明的，配色规则按它叠在卡片底色上之后的颜色算
+  function dotColor(c){ return P.legible(c, T.dot.fill_alpha, CARD); }
+  function inkOnFill(c){ return P.inkOn(c, T.dot.fill_alpha, CARD); }
 
   // 重叠错开：把像素距离小于圆点直径的点对沿连线方向对称推开
   function relax(pos, DD){
@@ -487,9 +436,9 @@ JS = r"""
       + '<br>总分：' + p.y.toFixed(2)
       + '<br>' + c.axis.split('（')[0] + '：' + c.xtext[q.i]
       + (p.virtual ? '<br>虚拟对照条目' : '');
-    tipEl.style.background = rgba(mix(q.color, T.hover.tint, CARD), T.hover.alpha);
-    tipEl.style.borderColor = rgba(q.color, 0.45);
-    tipEl.style.color = INK;
+    tipEl.style.background = P.rgba(P.mix(q.color, T.hover.tint, CARD), T.hover.alpha);
+    tipEl.style.borderColor = P.rgba(q.color, 0.45);
+    tipEl.style.color = P.inkOn(P.mix(q.color, T.hover.tint, CARD), T.hover.alpha, CARD);
     tipEl.style.fontSize = T.hover.font_size + 'px';
     tipEl.style.display = 'block';
     var tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
@@ -548,7 +497,7 @@ JS = r"""
       traces.push({
         type:'scatter', mode:'markers', name:p.name,
         x:[q.dx], y:[q.dy],
-        marker:{size:T.dot.size, color:rgba(q.color, T.dot.fill_alpha),
+        marker:{size:T.dot.size, color:P.rgba(q.color, T.dot.fill_alpha),
                 line:{width:1.5, color:CARD}},
         hoverinfo:'none',
         showlegend:false
@@ -623,7 +572,7 @@ JS = r"""
     if(q){
       Plotly.restyle('sc-chart', {
         x:[[q.dx]], y:[[q.dy]],
-        'marker.color':[[rgba(q.color, 1)]],
+        'marker.color':[[P.rgba(q.color, 1)]],
         'marker.line.color':[[INK]]
       }, [state.hl]);
     } else {
@@ -675,7 +624,7 @@ JS = r"""
       var d = document.createElement('div'); d.className = 'sc-lg';
       var pin = document.createElement('span'); pin.className = 'sc-pin';
       var col = dotColor(m.color);
-      pin.style.background = rgba(col, T.dot.fill_alpha);
+      pin.style.background = P.rgba(col, T.dot.fill_alpha);
       pin.style.color = inkOnFill(col);
       pin.textContent = m.rank;
       var nm = document.createElement('span'); nm.textContent = m.name;

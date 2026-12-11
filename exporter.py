@@ -29,8 +29,9 @@ sys.path.insert(0, str(ROOT))
 
 import bench  # noqa: E402
 import content  # noqa: E402
+import palette  # noqa: E402
+import ranking  # noqa: E402
 import scatter  # noqa: E402
-import table  # noqa: E402
 
 RESULTS_PATH = ROOT / "data" / "results.json"
 OUTPUT_NAME = f"{content.TITLE}.html"          # 直接放在根目录，文件名即标题
@@ -41,6 +42,7 @@ SHORT = {s.key: s.label for s in bench.ALL_SLOTS}
 
 CSS = """
 :root{
+  color-scheme:light;
   --bg:#f6f7f9; --card:#ffffff; --ink:#141a22; --muted:#5f6b7a;
   --line:#e4e8ee; --line2:#d8dee7; --accent:#2f6fed; --soft:#eef3fe;
   --hover:#f7f9fc; --track:#e9edf3; --miss:#c0392b;
@@ -49,6 +51,7 @@ CSS = """
   --chip:#ffffff; --chipbg:#f1f4f9; --logo-plate:transparent;
 }
 html[data-theme="dark"]{
+  color-scheme:dark;
   --bg:#0b0f16; --card:#131a25; --ink:#e8ecf3; --muted:#8b98ac;
   --line:#232c3b; --line2:#2c374a; --accent:#4f8cff; --soft:#16233a;
   --hover:#182031; --track:#243040; --miss:#ff6b6b;
@@ -127,23 +130,6 @@ code{background:var(--chipbg); padding:1px 5px; border-radius:4px; font-size:.85
   .note{font-size:.78rem}
   footer{font-size:.76rem}
 
-  /* 表格保留横向滚动，模型名冻结在左侧 */
-  .rt-scroll{
-    overflow-x:auto; -webkit-overflow-scrolling:touch;
-    margin:0 -14px; padding:0 14px;
-  }
-  .rtable{min-width:640px; font-size:.78rem}
-  .rtable th,.rtable td{padding:8px 7px}
-  .rtable th{font-size:.68rem}
-  .rtable td.c-name{
-    position:sticky; left:0; z-index:2; background:var(--card);
-    box-shadow:10px 0 10px -10px rgba(0,0,0,.45);
-    padding-left:10px;
-  }
-  .rtable tbody tr:hover td.c-name{background:var(--hover)}
-  .rtable td.rt-score b{font-size:.92rem; margin-right:6px}
-  .rt-bar{width:44px}
-  .rt-logo{width:13px; height:13px; vertical-align:-2px; margin-right:5px}
   .scroll-hint{display:block}
 }
 @media print{
@@ -389,7 +375,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
                 f'{html.escape(m.get("label") or m["name"])}（缺失 {html.escape("/".join(m["missing"]))}，按 0 计入）'
                 for m in miss
             )
-            + "。缺失项按 0 计入，该行总分随之为 0。</p>"
+            + "。缺失项按 0 计入，该模型总分随之为 0。</p>"
         )
 
     bv = meta.get("bench_versions") or {}
@@ -423,10 +409,9 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
 <title>{html.escape(content.TITLE)} · {data_time}</title>
 <meta name="description" content="{html.escape(content.SUBTITLE)}">
-<style>{table.CSS_LIGHT}{CSS}{scatter.CSS}</style>
+<style>{ranking.CSS}{CSS}{scatter.CSS}</style>
 </head>
 <body>
 <div class="wrap">
@@ -448,8 +433,8 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
 
   <section class="card">
     <h2>综合排名</h2>
-    {table.render(models)}
-    <p class="scroll-hint">← 左右滑动查看全部维度 →</p>
+    {ranking.render(models)}
+    <p class="scroll-hint">← 左右滑动查看全部模型 →</p>
     <p class="note">总分区间 0–100：各项先归一到 0–100，再取加权几何平均。
     Briefcase 与 Personality 原始值是 Elo，折算为“相对参照模型的胜率”（400 分差 = 10:1 胜算），故 50 表示与参照模型五五开。
     {ref_sentence}</p>
@@ -492,8 +477,10 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
 </div>
 {plotly_tag}
 <script type="application/json" id="viz-data">{viz_json}</script>
+<script>{palette.JS}</script>
 <script>{CHART_JS}</script>
 <script>{scatter.JS}</script>
+<script>{ranking.JS}</script>
 
 <script type="text/plain" id="third-party-notices">
 plotly.js - https://github.com/plotly/plotly.js
