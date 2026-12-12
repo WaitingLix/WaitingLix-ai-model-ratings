@@ -5,6 +5,7 @@ update.py — 一条命令跑完「抓取 → 计算 → (可选) 启动网页�
 
     python update.py                     # 更新评分（抓取 + 计算）
     python update.py add "GPT-6.3"       # 新增模型（可多个）
+    python update.py probe "GPT-6.3"     # 试算：抓取 + 计算，结果只打印
     python update.py remove "Step 5"     # 删除模型
     python update.py list                # 查看当前模型清单
     python update.py --allow-degraded    # 抓取失败时用上次快照出页（会标注降级）
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 
 sys.path.insert(0, str(ROOT))
+import bench  # noqa: E402
+import calculator  # noqa: E402
+import scatter  # noqa: E402
 import scraper  # noqa: E402
 
 
@@ -82,6 +86,85 @@ def cmd_check(names: list[str] | None = None) -> int:
             print(f"{'':<24}  ! {r['note']}")
     print(f"\n{len(targets)} 个模型，{bad} 个需要留意。")
     return 0
+
+
+MATCH_KIND = {
+    "exact": "精确匹配",
+    "prefix": "前缀匹配",
+    "fuzzy": "模糊匹配",
+    "pinned": "手工指定",
+}
+
+
+def cmd_probe(names: list[str], slug: str | None = None) -> int:
+    """试算：跑一遍抓取与计算，结果只打印到控制台，配置、数据与页面保持原样。
+
+    清单里已有的模型按原条目试算，其余的临时追加一条。
+    """
+    cfg = load_cfg()
+    listed = {m["name"].lower(): m["name"] for m in cfg["models"] if m.get("enabled", True)}
+    targets = [listed.get(n.lower(), n) for n in names]
+    extra = [
+        {"name": n, "aa_slug": slug, "aliases": [], "enabled": True}
+        for n in targets
+        if n.lower() not in listed
+    ]
+    probe_cfg = {**cfg, "models": [*cfg["models"], *extra]}
+
+    try:
+        raw = scraper.scrape(probe_cfg)
+        res = calculator.compute(raw, probe_cfg)
+    except Exception as e:
+        print(f"[试算失败] {type(e).__name__}: {e}")
+        return 1
+
+    for n in targets:
+        _print_probe(n, raw, res)
+    return 0
+
+
+def _print_probe(name: str, raw: dict, res: dict) -> None:
+    """打印一个模型的匹配结果、六个槽位、总分与三项数据。"""
+    rec = raw["models"][name]
+    row = next(m for m in res["models"] if m["name"] == name)
+    missing = set(rec["missing"])
+    usage = row["usage"]
+
+    if rec["aa_slug"]:
+        parts = [f"{rec['aa_name']}（{rec['aa_slug']}）"]
+        if rec["release_date"]:
+            parts.append(f"{rec['release_date']} 发布")
+        parts.append(MATCH_KIND.get(rec["match_kind"], rec["match_kind"]))
+        if rec["deprecated"]:
+            parts.append("已废弃")
+        match = "，".join(parts)
+    else:
+        match = f"未找到（模糊最高分 {rec['match_confidence']}）"
+
+    slots = "  ".join(
+        f"{s.code} 缺" if s.key in missing else f"{s.code} {rec['metrics'][s.key]['value']:.1f}"
+        for s in bench.SLOTS
+    )
+    three = "  ".join(
+        f"{label} 缺" if metric in usage["missing"] else f"{label} {fmt(usage[metric])}"
+        for label, metric, fmt in (
+            ("成本", "cost", scatter.fmt_cost),
+            ("输出 token", "tokens", scatter.fmt_tokens),
+            ("耗时", "seconds", lambda v: scatter.fmt_minutes(v / 60)),
+        )
+    )
+
+    print(name)
+    print(f"  匹配  {match}")
+    print(f"  槽位  {slots}")
+    print(f"  总分  {row['score']:.2f}  Lang {row['dims']['Lang']:.1f}  "
+          f"名次 {row['rank']} / {len(res['models'])}（含本次试算的模型）")
+    print(f"  三项  {three}")
+    # 告警文本以「模型名: 」开头。
+    for w in raw["meta"]["warnings"]:
+        if w.startswith(f"{name}: "):
+            print(f"  告警  {w.removeprefix(f'{name}: ')}")
+    print()
 
 
 def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> int:
@@ -188,13 +271,14 @@ def run(cmd: list[str]) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="AI 模型评分更新器")
-    ap.add_argument("action", nargs="?", choices=["add", "remove", "list", "check"], help="模型清单操作")
+    ap.add_argument("action", nargs="?", choices=["add", "remove", "list", "check", "probe"],
+                    help="模型清单操作与试算")
     ap.add_argument("names", nargs="*", help="模型名称")
     ap.add_argument("--allow-degraded", action="store_true",
                     help="抓取失败时用上次成功的快照出页（页面会标注降级）")
     ap.add_argument("--no-export", action="store_true", help="不生成静态网页")
     ap.add_argument("--open", action="store_true", help="生成后用默认浏览器打开静态页")
-    ap.add_argument("--slug", help="add 时手动指定 AA slug")
+    ap.add_argument("--slug", help="add / probe 时手动指定 AA slug")
     ap.add_argument("--force", action="store_true", help="add 时跳过校验")
     args = ap.parse_args(argv)
 
@@ -202,6 +286,11 @@ def main(argv=None) -> int:
         return cmd_list()
     if args.action == "check":
         return cmd_check(args.names or None)
+    if args.action == "probe":
+        if not args.names:
+            print('请给出模型名，例如: python update.py probe "GPT-6.3 Astra"')
+            return 1
+        return cmd_probe(args.names, slug=args.slug)
     if args.action == "add":
         if not args.names:
             print("请给出模型名，例如: python update.py add \"GPT-6.3\"")

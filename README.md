@@ -27,27 +27,24 @@ cp config.local.example.json config.local.json     # 然后把 proxy.url 填成�
 AMR_PROXY=http://127.0.0.1:<端口> python update.py
 ```
 
-| 情况            | 命令                                                                           |
-| ------------- | ---------------------------------------------------------------------------- |
-| 不确定代理通不通      | `python scraper.py --check`                                                  |
-| 境外网络直连        | `python scraper.py --no-proxy && python calculator.py && python exporter.py` |
-| 抓取失败但仍要用旧数据出页 | `python update.py --allow-degraded`（页面会标注降级）                                 |
+| 情况 | 命令 |
+| --- | --- |
+| 不确定代理通不通 | `python scraper.py --check` |
+| 境外网络直连 | `python scraper.py --no-proxy && python calculator.py && python exporter.py` |
+| 抓取失败但仍要用旧数据出页 | `python update.py --allow-degraded`（页面会标注降级） |
 
 抓取失败时**不产出任何文件**，上一次的页面保持原样。
 
 ## 怎么改
 
-| 想做的事         | 改哪里                        | 命令                                                  |
-| ------------ | -------------------------- | --------------------------------------------------- |
-| 调权重          | `config.json` → `weights`  | `python calculator.py && python exporter.py`        |
-| 加模型          | —                          | `python update.py add "Kimi K3.2"`（同名歧义时加 `--slug`） |
-| 删模型          | —                          | `python update.py remove "Step 5"`                  |
-| 看清单 / 校验名称匹配 | —                          | `python update.py list` / `python update.py check`  |
-| 换评测版本        | `bench.py` → `SLOTS` 指向的条目 | `python update.py`                                  |
-| 改标题与开篇说明     | `content.py`               | `python exporter.py`                                |
-| 改散点图外观       | `scatter.py` → `TUNING`    | `python exporter.py`                                |
-| 改排名柱状图外观     | `ranking.py` → `TUNING`    | `python exporter.py`                                |
-| 改厂商色与字色      | `palette.py`               | `python exporter.py`                                |
+| 想做的事 | 改哪里 | 命令 |
+| --- | --- | --- |
+| 调权重 | `config.json` → `weights` | `python calculator.py && python exporter.py` |
+| 试算模型 | — | `python update.py probe "模型名"`（同名歧义时加 `--slug`） |
+| 加模型 | — | `python update.py add "模型名"`（同名歧义时加 `--slug`） |
+| 删模型 | — | `python update.py remove "模型名"` |
+| 看清单 / 校验名称匹配 | — | `python update.py list` / `python update.py check` |
+| 换评测版本 | `bench.py` → `SLOTS` 指向的条目 | `python update.py` |
 
 - `weights` 的键必须与评分因子一致（FC / TB / Auto / Brief / Lang），不一致启动即报错
 - 评测口径（用哪个 benchmark、哪个版本、对应评测接口里哪个字段、Elo 参照模型）统一在 `bench.py`
@@ -71,10 +68,10 @@ Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 各项的权重 w �
 
 ## 常见问题
 
-| 现象           | 原因                         | 怎么办                                          |
-| ------------ | -------------------------- | -------------------------------------------- |
-| 某个模型整行全 0    | 名称没匹配上 AA 条目               | 在 `config.json` 给它填 `aa_slug`（取自 AA 模型页 URL） |
-| 分数和 AA 官网不一样 | 用的是当前版本字段，Elo 折算过，总分是自定义加权 | 见上面"评分方法"                                    |
+| 现象 | 原因 | 怎么办 |
+| --- | --- | --- |
+| 某个模型整行全 0 | 名称没匹配上 AA 条目 | 在 `config.json` 给它填 `aa_slug`（取自 AA 模型页 URL） |
+| 分数和 AA 官网不一样 | 用的是当前版本字段，Elo 折算过，总分是自定义加权 | 见上面"评分方法" |
 
 ## 数据来源与免责声明
 

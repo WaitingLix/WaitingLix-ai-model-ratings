@@ -853,13 +853,6 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     focus = {rec["aa_slug"] for rec in models.values() if rec.get("aa_slug")}
     warnings.extend(bench.audit(text, entries, focus))
 
-    creators = {
-        (rec.get("creator") or {}).get("slug"): (rec.get("creator") or {}).get("logo")
-        for rec in models.values()
-        if (rec.get("creator") or {}).get("slug")
-    }
-    sync_logos(cfg, creators, verbose=verbose)
-
     meta = {
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -980,6 +973,13 @@ def main(argv=None) -> int:
         return fail(str(e), "清单的引用 / 密文 / 结构可能已变更（见 manifest.py）")
     except ScrapeError as e:
         return fail(str(e), "可能是代理不通，或 AA 页面 / 接口结构变更")
+
+    creators = {
+        (rec.get("creator") or {}).get("slug"): (rec.get("creator") or {}).get("logo")
+        for rec in payload["models"].values()
+        if (rec.get("creator") or {}).get("slug")
+    }
+    sync_logos(cfg, creators, verbose=not args.quiet)
 
     write_raw(payload)
     save_snapshot(payload)
