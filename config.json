@@ -9,11 +9,6 @@
     "Brief": 0.15,
     "Lang": 0.15
   },
-  "proxy": {
-    "enabled": true,
-    "url": null,
-    "_note": "不要在这里填真实地址：写进 config.local.json（已 gitignore）或设环境变量 AMR_PROXY"
-  },
   "source": {
     "base_url": "https://artificialanalysis.ai",
     "list_path": "/models",

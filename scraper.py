@@ -88,13 +88,13 @@ def load_config() -> dict:
 LOCAL_CFG = ROOT / "config.local.json"
 
 
-def resolve_proxy(cfg: dict) -> dict:
-    """代理配置的解析顺序：环境变量 AMR_PROXY > config.local.json > config.json。
+def resolve_proxy() -> dict:
+    """代理配置的解析顺序：环境变量 AMR_PROXY > config.local.json。
 
-    真实地址只应写在 config.local.json 或环境变量里（前者已 gitignore），
-    仓库里的 config.json 只留 enabled 开关，避免把本机端口写进版本库。
+    代理配置只放在本机：地址写在 config.local.json（已 gitignore）或环境变量里。
+    设了环境变量就是用这个代理，enabled 随之强制为 true。
     """
-    p: dict = dict(cfg.get("proxy") or {})
+    p: dict = {}
 
     if LOCAL_CFG.exists():
         try:
@@ -121,9 +121,9 @@ def resolve_proxy(cfg: dict) -> dict:
     return p
 
 
-def check_proxy(cfg: dict, timeout: float = 2.0) -> bool:
-    """探测代理端口是否可连。未配置代理时返回 False。"""
-    p = resolve_proxy(cfg)
+def check_proxy(timeout: float = 2.0) -> bool:
+    """探测代理端口是否可连。未配置或未启用时返回 False。"""
+    p = resolve_proxy()
     if not p.get("enabled", True) or not p.get("url") or not p.get("port"):
         return False
     try:
@@ -133,11 +133,27 @@ def check_proxy(cfg: dict, timeout: float = 2.0) -> bool:
         return False
 
 
-def proxies_of(cfg: dict) -> dict | None:
-    p = resolve_proxy(cfg)
+def proxies_of() -> dict | None:
+    """requests 用的代理映射。未配置或未启用时返回 None。"""
+    p = resolve_proxy()
     if not p.get("enabled", True) or not p.get("url"):
         return None
     return {"http": p["url"], "https": p["url"]}
+
+
+def proxy_problem() -> str | None:
+    """代理不可用的原因，一句话，可直接打印；代理可用时返回 None。
+
+    三种情形分开说：没有地址、地址在但开关关着、开关开着但端口连不上。
+    """
+    p = resolve_proxy()
+    if not p.get("url"):
+        return "未配置代理：在 config.local.json 的 proxy.url 填入地址，或设置环境变量 AMR_PROXY"
+    if not p.get("enabled", True):
+        return f"代理已配置但未启用：{p['url']}（config.local.json 的 proxy.enabled 为 false）"
+    if not check_proxy():
+        return f"代理已启用但连不上：{p['url']}（确认代理软件已开启，且地址、端口与其一致）"
+    return None
 
 
 LOGO_INDEX = ROOT / "assets" / "logos.json"
@@ -220,7 +236,7 @@ def _session(cfg: dict, use_proxy: bool) -> requests.Session:
         }
     )
     if use_proxy:
-        px = proxies_of(cfg)
+        px = proxies_of()
         if px:
             s.proxies.update(px)
     return s
@@ -857,7 +873,7 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "source": f"{src['base_url']}{src['list_path']}",
-        "via_proxy": bool(proxies_of(cfg)),
+        "via_proxy": bool(proxies_of()),
         "universe_size": len(known_slugs(entries)),
         "eval_apis": sorted({bench.BENCHMARKS[bid].api for bid in entries}),
         "task_counts": task_counts,
@@ -911,16 +927,15 @@ def main(argv=None) -> int:
     cfg = load_config()
 
     if args.check:
-        p = resolve_proxy(cfg)
-        if not p.get("url"):
-            log("未配置代理：请在 config.local.json 的 proxy.url 填入地址，或设置环境变量 AMR_PROXY")
+        problem = proxy_problem()
+        if problem:
+            log(problem)
             return 3
-        ok = check_proxy(cfg)
-        log(f"代理已配置 -> {'可用' if ok else '不可用'}")
-        return 0 if ok else 3
+        log(f"代理可用：{resolve_proxy()['url']}")
+        return 0
 
     use_proxy = not args.no_proxy
-    p = resolve_proxy(cfg)
+    p = resolve_proxy()
 
     def fail(msg: str, hint: str = "") -> int:
         """抓取失败：默认不产出，保留上一次页面；显式允许才降级。"""
@@ -952,7 +967,7 @@ def main(argv=None) -> int:
             "或设环境变量 AMR_PROXY；境外网络可 --no-proxy 直连",
         )
 
-    if use_proxy and p.get("enabled", True) and not check_proxy(cfg):
+    if use_proxy and p.get("enabled", True) and not check_proxy():
         return fail("配置的代理端口连不上", "确认代理软件已开启、端口与 config.local.json 一致")
 
     try:

@@ -170,9 +170,10 @@ def _print_probe(name: str, raw: dict, res: dict) -> None:
 def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> int:
     cfg = load_cfg()
 
-    if cfg.get("proxy", {}).get("enabled", True) and not scraper.check_proxy(cfg):
-        print(f"[代理未启动] 127.0.0.1:{cfg['proxy'].get('port')} 不可用，无法校验模型名。")
-        print("  请先打开代理；确认无误后可用 --force 跳过校验直接添加。")
+    problem = scraper.proxy_problem()
+    if problem:
+        print(f"[无法校验] {problem}")
+        print("  处理后再试；确认无误也可加 --force 跳过校验直接添加。")
         if not force:
             return 1
 
