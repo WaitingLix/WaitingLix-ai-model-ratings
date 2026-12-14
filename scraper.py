@@ -42,6 +42,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     import requests
@@ -89,11 +90,31 @@ def load_config() -> dict:
 LOCAL_CFG = ROOT / "config.local.json"
 
 
+def _host_port(url: str) -> tuple[str | None, int | None]:
+    """从代理地址取 (host, port)。
+
+    没写 scheme 的（如 127.0.0.1:10709）按 http 解析；没写 port 时取该 scheme 的默认端口，
+    与实际连接所用的端口一致。取不出可用地址时两项都为 None。
+    """
+    raw = url if "://" in url else "http://" + url
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:  # 端口不是数字、host 里带非法字符等
+        return None, None
+    if not parts.hostname:
+        return None, None
+    return parts.hostname, port if port is not None else (443 if parts.scheme == "https" else 80)
+
+
 def resolve_proxy() -> dict:
     """代理配置的解析顺序：环境变量 AMR_PROXY > config.local.json。
 
     代理配置只放在本机：地址写在 config.local.json（已 gitignore）或环境变量里。
     设了环境变量就是用这个代理，enabled 随之强制为 true。
+
+    host 与 port 从 url 解析，代理不必在本机（局域网共享、公司网关、远程 VPS 都行）：
+    url 可以不写 scheme（按 http 解析），不写 port 时取 scheme 的默认端口。
     """
     p: dict = {}
 
@@ -112,23 +133,27 @@ def resolve_proxy() -> dict:
     url = (p.get("url") or "").strip()
     if url:
         p["url"] = url
-        m = re.search(r":(\d+)", url)
-        if m:
-            p["port"] = int(m.group(1))
+        p["host"], p["port"] = _host_port(url)
     else:
-        p["url"] = None
-        p.pop("port", None)
+        p["url"], p["host"], p["port"] = None, None, None
     p.setdefault("enabled", True)
     return p
 
 
+def addr_text(p: dict) -> str:
+    """代理地址的展示形式：解析出的 host:port，解析不出就退回原 url。"""
+    if p.get("host") and p.get("port"):
+        return f"{p['host']}:{p['port']}"
+    return p.get("url") or "未配置"
+
+
 def check_proxy(timeout: float = 2.0) -> bool:
-    """探测代理端口是否可连。未配置或未启用时返回 False。"""
+    """探测代理地址的 host:port 是否可连。未配置或未启用时返回 False。"""
     p = resolve_proxy()
-    if not p.get("enabled", True) or not p.get("url") or not p.get("port"):
+    if not p.get("enabled", True) or not p.get("host") or not p.get("port"):
         return False
     try:
-        with socket.create_connection(("127.0.0.1", int(p["port"])), timeout=timeout):
+        with socket.create_connection((p["host"], int(p["port"])), timeout=timeout):
             return True
     except OSError:
         return False
@@ -145,7 +170,7 @@ def proxies_of() -> dict | None:
 def proxy_problem() -> str | None:
     """代理不可用的原因，一句话，可直接打印；代理可用时返回 None。
 
-    三种情形分开说：没有地址、地址在但开关关着、开关开着但端口连不上。
+    三种情形分开说：没有地址、地址在但开关关着、开关开着但地址连不上。
     """
     p = resolve_proxy()
     if not p.get("url"):
@@ -153,7 +178,8 @@ def proxy_problem() -> str | None:
     if not p.get("enabled", True):
         return f"代理已配置但未启用：{p['url']}（config.local.json 的 proxy.enabled 为 false）"
     if not check_proxy():
-        return f"代理已启用但连不上：{p['url']}（确认代理软件已开启，且地址、端口与其一致）"
+        return (f"代理已启用但连不上：{addr_text(p)}"
+                "（确认该地址上的代理服务在运行，且地址、端口与其一致）")
     return None
 
 
@@ -985,7 +1011,8 @@ def main(argv=None) -> int:
         )
 
     if use_proxy and p.get("enabled", True) and not check_proxy():
-        return fail("配置的代理端口连不上", "确认代理软件已开启、端口与 config.local.json 一致")
+        return fail(f"代理 {addr_text(p)} 连不上",
+                    "确认该地址上的代理服务在运行，且地址、端口与 config.local.json 一致")
 
     try:
         payload = scrape(cfg, use_proxy=use_proxy, verbose=not args.quiet)
