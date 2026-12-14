@@ -2,18 +2,22 @@
 # -*- coding: utf-8 -*-
 """manifest.py — AA 加密清单的引用解析与解密
 
-只取 ``outputSpeed``。本模块只负责「引用解析 + 解密 + 取数」，不发请求（网络在 scraper.py）。
+本模块只负责「引用解析 + 解密 + 取数」，不发请求（网络在 scraper.py）。
+两个页面的清单结构不同，按结构分别解析：
+
+    /leaderboards/models   顶层是变体数组，取 outputSpeed          -> parse_speeds
+    /models                顶层是 {"models": [...]}，取发布目录    -> parse_models
 
 数据入口（每次运行都要从页面重新读：path 带哈希、key 随之变化，不能写死）：
 
     1. 页面内嵌数据里的 ``"manifest":{"path":…,"key":…}``
     2. GET path 拿到密文
     3. AES-256-GCM 解密，IV = SHA-256(key) 的前 12 字节
-    4. 明文是 gzip，解压后是 JSON，顶层是该清单的全部模型变体
+    4. 明文是 gzip，解压后是 JSON
 
-清单是**变体**粒度：同一个模型可能有多个变体（如 ``-high``、``-non-reasoning``），
-各自有独立的 ``id`` 与 ``outputSpeed``。取数按 ``id`` 与评测接口条目对齐，
-所以三项数据与该行分数来自同一个变体。
+清单都是**变体**粒度：同一个 release 可能有多个变体（如 ``-high``、``-non-reasoning``），
+各自有独立的 ``id``。输出速度按 ``id`` 与评测接口条目对齐，所以三项数据与该行分数
+来自同一个变体；发布目录按变体上的 ``release`` 去重，见 scraper._group_releases。
 """
 from __future__ import annotations
 
@@ -47,16 +51,21 @@ class ManifestRef:
 _REF_RE = re.compile(r'"manifest":\{"path":"([^"]+)","key":"([^"]+)"\}')
 
 
-def read_ref(text: str) -> ManifestRef:
-    """从页面内嵌数据里读清单引用。一个页面应当只有一份；读不到或多份都直接报错。"""
+def read_refs(text: str) -> list[ManifestRef]:
+    """页面内嵌数据里的全部清单引用，按 path 排序。读不到直接报错。"""
     found = sorted(set(_REF_RE.findall(text or "")))
     if not found:
         raise ManifestError("页面内嵌数据里没有 manifest 引用（AA 页面结构可能已变更）")
-    if len(found) > 1:
-        listed = "、".join(p for p, _ in found)
-        raise ManifestError(f"页面里出现 {len(found)} 份不同的 manifest 引用：{listed}")
-    path, key = found[0]
-    return ManifestRef(path=path, key=key)
+    return [ManifestRef(path=path, key=key) for path, key in found]
+
+
+def read_ref(text: str) -> ManifestRef:
+    """只认一份引用的页面用这个：读不到或多份都直接报错。"""
+    refs = read_refs(text)
+    if len(refs) > 1:
+        listed = "、".join(r.path for r in refs)
+        raise ManifestError(f"页面里出现 {len(refs)} 份不同的 manifest 引用：{listed}")
+    return refs[0]
 
 
 def decrypt(blob: bytes, key_hex: str) -> bytes:
@@ -76,16 +85,38 @@ def decrypt(blob: bytes, key_hex: str) -> bytes:
         raise ManifestError(f"清单解密失败（{type(e).__name__}），key 与文件可能不匹配") from e
 
 
-def parse_speeds(blob: bytes, ref: ManifestRef) -> dict[str, float]:
-    """密文 -> 变体 id -> 输出速度（token/秒）。没有该字段的变体不在结果里。"""
+def _payload(blob: bytes, ref: ManifestRef):
+    """密文 -> 解压并解析后的 JSON。"""
     try:
-        payload = json.loads(gzip.decompress(decrypt(blob, ref.key)))
+        return json.loads(gzip.decompress(decrypt(blob, ref.key)))
     except ManifestError:
         raise
     except (OSError, EOFError, zlib.error) as e:  # BadGzipFile 是 OSError 的子类
         raise ManifestError(f"清单明文不是可解压的 gzip（{type(e).__name__}）") from e
     except json.JSONDecodeError as e:
         raise ManifestError(f"清单解压后不是合法 JSON（{e}）") from e
+
+
+def parse_models(blob: bytes, ref: ManifestRef) -> list[dict]:
+    """密文 -> 发布目录的变体列表（每条含唯一的变体 slug）。"""
+    payload = _payload(blob, ref)
+    if not isinstance(payload, dict):
+        raise ManifestError(f"清单顶层不是对象（实际是 {type(payload).__name__}）")
+    models = payload.get("models")
+    if not isinstance(models, list) or not models:
+        raise ManifestError("清单里没有 models 列表（AA 清单结构可能已变更）")
+    bad = [i for i, m in enumerate(models) if not isinstance(m, dict) or not m.get("slug")]
+    if bad:
+        raise ManifestError(f"清单里有 {len(bad)} 条模型缺少 slug")
+    dup = sorted(s for s, n in Counter(m["slug"] for m in models).items() if n > 1)
+    if dup:
+        raise ManifestError(f"清单里有 {len(dup)} 个重复的 slug，无法按 slug 定位模型：{dup[:5]}")
+    return models
+
+
+def parse_speeds(blob: bytes, ref: ManifestRef) -> dict[str, float]:
+    """密文 -> 变体 id -> 输出速度（token/秒）。没有该字段的变体不在结果里。"""
+    payload = _payload(blob, ref)
 
     if not isinstance(payload, list) or not payload:
         raise ManifestError(f"清单顶层不是非空数组（实际是 {type(payload).__name__}，AA 清单结构可能已变更）")

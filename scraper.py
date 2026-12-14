@@ -18,7 +18,8 @@ scraper.py — 从 Artificial Analysis 抓取模型评测数据
     明文 JSON 接口，返回该评测下全部模型变体（含分数）。取哪个接口、读条目里哪个字段，
     统一由 bench.py 的条目声明（``Bench.api`` / ``Bench.field``）。
   * 任务数写在 bench.py 的条目里（与 slug@version 绑定）。
-  * /models 页仍用于两件事：发布目录（名字 -> slug 解析）与站点版本描述巡检。
+  * /models 页用于发布目录（名字 -> slug 解析）与站点版本描述巡检；目录本身在该页
+    引用的清单里（见 manifest.parse_models）。
   * 输出速度取自加密清单：从 ``source.manifest_page`` 读引用后下载解密（见 manifest.py），
     按变体 id 与接口条目对齐。
 
@@ -256,37 +257,6 @@ def _inflate(raw: str) -> str:
     return "".join(out)
 
 
-def _slice_array(text: str, marker: str) -> list | None:
-    """从 marker 后截取一个完整 JSON 数组。"""
-    i = text.find(marker)
-    if i < 0:
-        return None
-    start = text.find("[", i)
-    depth, instr, esc = 0, False, False
-    for j in range(start, len(text)):
-        ch = text[j]
-        if instr:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                instr = False
-        else:
-            if ch == '"':
-                instr = True
-            elif ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        return json.loads(text[start : j + 1])
-                    except json.JSONDecodeError:
-                        return None
-    return None
-
-
 def _request(cfg: dict, session: requests.Session, path: str, accept) -> requests.Response:
     """带重试的 GET。accept(response) 决定这次响应是否可用；重试用尽后抛 ScrapeError。"""
     base = cfg["source"]["base_url"].rstrip("/")
@@ -330,7 +300,7 @@ def fetch_bytes(cfg: dict, session: requests.Session, path: str) -> bytes:
 
 
 # --------------------------------------------------------------------------- #
-# 加密清单：只取输出速度
+# 加密清单：输出速度与发布目录
 # --------------------------------------------------------------------------- #
 def fetch_output_speeds(cfg: dict, session: requests.Session,
                         verbose: bool = False) -> dict[str, float]:
@@ -350,6 +320,57 @@ def fetch_output_speeds(cfg: dict, session: requests.Session,
     if verbose:
         log(f"  清单含 {len(speeds)} 个带输出速度的模型变体")
     return speeds
+
+
+def _group_releases(models: list[dict]) -> list[dict]:
+    """发布目录的变体列表 -> release 粒度（slug / name / releaseDate / deprecated / creator）。
+
+    同一个 release 的多个变体日期一致，取任一非空值；变体被标废弃，
+    或其 release.deprecatedTo 非空，都算该 release 已废弃。
+    """
+    out: dict[str, dict] = {}
+    for m in models:
+        rel = m.get("release") or {}
+        slug = rel.get("slug")
+        if not slug:
+            continue
+        rec = out.get(slug)
+        if rec is None:
+            rec = out[slug] = {
+                "slug": slug,
+                "name": rel.get("name"),
+                "releaseDate": None,
+                "deprecated": False,
+                "creator": {},
+            }
+        rec["releaseDate"] = rec["releaseDate"] or m.get("releaseDate")
+        if not rec["creator"]:
+            rec["creator"] = m.get("creator") or {}
+        if m.get("deprecated") or rel.get("deprecatedTo"):
+            rec["deprecated"] = True
+    return list(out.values())
+
+
+def fetch_releases(cfg: dict, session: requests.Session, text: str,
+                   verbose: bool = False) -> list[dict]:
+    """从 /models 页引用的清单里取发布目录。text 是该页已还原的内嵌数据。
+
+    页面会引用多份结构不同的清单，按「能否解成 {"models": [...]}」逐个试，
+    取第一份可用的；都解不开就把各自的失败原因一并报出。
+    """
+    refs = manifest.read_refs(text)
+    problems: list[str] = []
+    for ref in refs:
+        try:
+            models = manifest.parse_models(fetch_bytes(cfg, session, ref.path), ref)
+        except manifest.ManifestError as e:
+            problems.append(f"  {ref.path}: {e}")
+            continue
+        if verbose:
+            log(f"  发布目录 {ref.path}：{len(models)} 个变体")
+        return _group_releases(models)
+    raise ScrapeError("页面引用的清单里没有发布目录（AA 页面结构可能已变更）：\n"
+                      + "\n".join(problems))
 
 
 # --------------------------------------------------------------------------- #
@@ -820,13 +841,11 @@ def check_active_fields(entries: dict[str, dict[str, dict]]) -> None:
 def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], set[str]]:
     """拉取模型目录，返回 (发布列表, 有评测数据的 slug 集合)。供 update.py 校验模型名使用。
 
-    发布目录来自 /models 页（名字解析用），"有没有数据"以本次拉到的评测数据为准。
+    发布目录来自 /models 页引用的清单（名字解析用），"有没有数据"以本次拉到的评测数据为准。
     """
     session = _session(cfg, use_proxy)
     text = _inflate(fetch_page(cfg, session, cfg["source"]["list_path"]))
-    releases = _slice_array(text, '"releases":[') or []
-    if not releases:
-        raise ScrapeError("未解析到发布目录（AA 页面结构可能已变更）")
+    releases = fetch_releases(cfg, session, text)
     return releases, known_slugs(fetch_bench_entries(cfg, session))
 
 
@@ -842,11 +861,9 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     if not text:
         raise ScrapeError("页面内嵌数据为空（可能被反爬或页面结构变更）")
 
-    releases = _slice_array(text, '"releases":[') or []
-    if not releases:
-        raise ScrapeError("未解析到发布目录（AA 页面结构可能已变更）")
+    releases = fetch_releases(cfg, session, text, verbose=verbose)
     if verbose:
-        log(f"  解析到 {len(releases)} 条发布目录")
+        log(f"  共 {len(releases)} 个 release")
 
     # 每个评测一个接口：拉当前启用的条目，以及注册表内可能更新的同族条目（供版本巡检）
     entries = fetch_bench_entries(cfg, session, verbose=verbose)
