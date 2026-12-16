@@ -649,8 +649,6 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
 
     result = {}
     for cm in cfg["models"]:
-        if not cm.get("enabled", True):
-            continue
         name = cm["name"]
         match = resolve_slug(cm, releases, known)
         slug = match["slug"]
@@ -791,8 +789,6 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
                 f"快照口径 {family} {snap_versions[family]}，当前口径 {family} {ver}，两者不同"
             )
     for cm in cfg["models"]:
-        if not cm.get("enabled", True):
-            continue
         name = cm["name"]
         src = snap_models.get(name)
         if not src:

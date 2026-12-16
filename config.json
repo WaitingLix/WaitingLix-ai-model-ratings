@@ -22,138 +22,116 @@
     {
       "name": "Claude Fable 5.2",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Claude Opus 5.5",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "GPT-6.2 Astra",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "GPT-6.2 Sol",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Gemini 4 Neon",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Qwen4 Max",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "GLM 5.4",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Step 5",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "DeepSeek V4.1 Flash",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "GLM 5.3 Flash",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Mimo V2.6 Pro",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "MiniMax-M4",
       "aa_slug": null,
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "GPT-6 Sol",
       "aa_slug": "gpt-6-sol",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Claude Sonnet 5.5",
       "aa_slug": "claude-sonnet-5-5",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Gemini 4 Hydrogen",
       "aa_slug": "gemini-4-hydrogen",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Kimi K3.1 Pro",
       "aa_slug": "kimi-k3-1-pro",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Grok 4.7",
       "aa_slug": "grok-4-7",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Tencent Hy4",
       "aa_slug": "tencent-hy4",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Qwen4 35B A3B",
       "aa_slug": "qwen4-35b-a3b",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Gemini 4 Carbon",
       "aa_slug": "gemini-4-carbon",
-      "aliases": [],
-      "enabled": true
+      "aliases": []
     },
     {
       "name": "Muse Wonder",
       "aa_slug": "muse-wonder",
       "aliases": [
         "Muse Wonder Full"
-      ],
-      "enabled": true
+      ]
     },
     {
       "name": "ERNIE 5.5 Flash",
       "aa_slug": "ernie-5-5-flash",
       "aliases": [
         "文心 5.5 Flash"
-      ],
-      "enabled": true
+      ]
     }
   ]
 }

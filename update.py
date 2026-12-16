@@ -43,9 +43,8 @@ def save_cfg(cfg: dict) -> None:
 def cmd_list() -> int:
     cfg = load_cfg()
     for i, m in enumerate(cfg["models"], 1):
-        state = "" if m.get("enabled", True) else "  (已停用)"
         slug = f"  → {m['aa_slug']}" if m.get("aa_slug") else ""
-        print(f"{i:>2}. {m['name']}{slug}{state}")
+        print(f"{i:>2}. {m['name']}{slug}")
     print(f"\n共 {len(cfg['models'])} 个模型")
     return 0
 
@@ -102,10 +101,10 @@ def cmd_probe(names: list[str], slug: str | None = None) -> int:
     清单里已有的模型按原条目试算，其余的临时追加一条。
     """
     cfg = load_cfg()
-    listed = {m["name"].lower(): m["name"] for m in cfg["models"] if m.get("enabled", True)}
+    listed = {m["name"].lower(): m["name"] for m in cfg["models"]}
     targets = [listed.get(n.lower(), n) for n in names]
     extra = [
-        {"name": n, "aa_slug": slug, "aliases": [], "enabled": True}
+        {"name": n, "aa_slug": slug, "aliases": []}
         for n in targets
         if n.lower() not in listed
     ]
@@ -198,13 +197,13 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
             if releases and slug not in {r["slug"] for r in releases}:
                 print(f"✗ {n}: AA 上不存在 slug「{slug}」，未添加")
                 continue
-            cfg["models"].append({"name": n, "aa_slug": slug, "aliases": [], "enabled": True})
+            cfg["models"].append({"name": n, "aa_slug": slug, "aliases": []})
             added.append(n)
             print(f"✓ {n} -> {slug}（手动指定）")
             continue
 
         if not releases:
-            cfg["models"].append({"name": n, "aa_slug": None, "aliases": [], "enabled": True})
+            cfg["models"].append({"name": n, "aa_slug": None, "aliases": []})
             added.append(n)
             print(f"✓ {n}（未校验，--force）")
             continue
@@ -234,7 +233,7 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
             continue
 
         cfg["models"].append(
-            {"name": n, "aa_slug": r["slug"], "aliases": [], "enabled": True}
+            {"name": n, "aa_slug": r["slug"], "aliases": []}
         )
         added.append(n)
         flag = "（已废弃，建议换新版）" if r["deprecated"] else ""
