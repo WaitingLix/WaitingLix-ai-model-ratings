@@ -522,7 +522,7 @@ def main(argv=None) -> int:
         print(f"[配置错误] {e}")
         return 1
     path = build(args.output, embed_js=not args.no_inline)
-    print(f"已导出: {path}  ({path.stat().st_size / 1024:.0f} KB)")
+    print(f"已导出: {path}  ({path.stat().st_size / 1024:.0f} KiB)")
     return 0
 
 

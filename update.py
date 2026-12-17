@@ -329,7 +329,7 @@ def main(argv=None) -> int:
         webbrowser.open(exporter.DEFAULT_OUT.resolve().as_uri())
 
     import exporter
-    print(f"\n完成。本地成品: {exporter.DEFAULT_OUT.name}（离线可开，4.8 MB）")
+    print(f"\n完成。本地成品: {exporter.DEFAULT_OUT.name}")
     print("在线版本: docs/index.html（走 CDN，提交后 GitHub Pages 自动发布）")
     return 0
 
