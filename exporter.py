@@ -471,7 +471,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
   <footer>
     数据源：Artificial Analysis（<a href="https://artificialanalysis.ai">artificialanalysis.ai</a>），
     版权归其所有，本页仅为个人研究用途的二次加工。<br>
-    评分公式：<code>Score = FC^0.40 × TB^0.15 × Auto^0.15 × Brief^0.15 × Lang^0.15</code><br>
+    评分公式：<code>{html.escape(str(meta.get("formula", "")))}</code><br>
     {ver_txt}图表库 Plotly.js（MIT）
   </footer>
 </div>

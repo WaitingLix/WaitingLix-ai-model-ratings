@@ -3,10 +3,9 @@
 """
 calculator.py — 核心打分逻辑
 
-公式:
-    Lang  = (Literate * Scannable) ** 0.5                  # 嵌套几何平均
-    Score = FC**0.40 * TB**0.15 * Auto**0.15
-            * Brief**0.15 * Lang**0.15                      # 加权几何平均
+公式（权重 w 取自 config.json → weights）:
+    Lang  = (Literate × Scannable) ** 0.5                  # 嵌套几何平均
+    Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 加权几何平均
 
     所有分项先归一到 0-100，且都有真实零点：通过率 = 解出题目的比例；
     Elo 项 = 相对参照模型的胜率（参照见 bench.ELO_REFS），中位水平落在 50。
@@ -57,6 +56,12 @@ def display_label(name: str, aa_name: str | None) -> str:
         if re.fullmatch(r"[\d.]+", extra or ""):
             return f"{name} {extra}"
     return name
+
+
+def formula_of(weights: dict[str, float]) -> str:
+    """按 weights 的键顺序拼出总分公式，权重按原值显示。"""
+    terms = " × ".join(f"{key}^{w}" for key, w in weights.items())
+    return f"Score = {terms}"
 
 
 def compute(raw: dict, cfg: dict) -> dict:
@@ -148,7 +153,8 @@ def compute(raw: dict, cfg: dict) -> dict:
         "meta": {
             **raw.get("meta", {}),
             "calculated_at": datetime.now().isoformat(timespec="seconds"),
-            "formula": "Score = FC^0.40 * TB^0.15 * Auto^0.15 * Brief^0.15 * Lang^0.15; Lang = sqrt(Literate*Scannable); Brief/Literate/Scannable 为对参照模型的胜率",
+            "formula": formula_of(weights),
+            "formula_note": "Lang = sqrt(Literate × Scannable)；Brief/Literate/Scannable 由 Elo 折算为对参照模型的胜率",
             "weights": weights,
             "notes": notes,
             "rank_spread": spread,
