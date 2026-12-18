@@ -47,6 +47,7 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 | 换评测版本 | `bench.py` → `SLOTS` 指向的条目 | `python update.py` |
 
 - `weights` 的键必须与评分因子一致（FC / TB / Auto / Brief / Lang），不一致启动即报错
+- 手动编辑模型清单时，填写榜单名称 `name` 和 AA 模型条目的 `aa_slug`。`add` 会将匹配到的 slug 写入清单。
 - 评测口径（用哪个 benchmark、哪个版本、对应评测接口里哪个字段、Elo 参照模型）统一在 `bench.py`
 - 成本 / 输出 token / 耗时三项的口径在 `bench.py` 与 `usage.py`，按 `weights` 里 FC / TB / Auto / Brief 的权重加权平均
 
@@ -54,17 +55,12 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 
 两条第一性原理：
 
-1. **所有分项先对齐成"0–100 的比例量，且有真实零点"。** 通过率类（FC / TB / Auto）直接 ×100；
-   Elo 类（Brief / Literate / Scannable）没有绝对零点，折算成"相对参照模型的胜率"：
-   `p = 100 / (1 + 10 ^ ((参照 Elo − 该模型 Elo) / 400))`。参照取该维的中位模型，所以 50 表示与参照持平。
-2. **总分用加权几何平均，而不是算术平均。** 这是刻意的：任何一项短板都会显著拉低总分，避免"高分补低分"。
+1. **各分项统一用 0–100 表示，并有真实零点。** 通过率用百分数表示。Elo 按 `p = 100 / (1 + 10 ^ ((参照 Elo − 模型 Elo) / 400))` 折算为对参照模型的胜率，50 表示双方 Elo 持平。
+2. **总分采用加权几何平均。** 这样做是为了让短板更明显地拉低总分，减少高分项对低分项的补偿。设各分项分数为 `sᵢ`，对应权重为 `wᵢ`，总分为 `s₁^w₁ × … × sₙ^wₙ`。
 
-```
-Lang  = √(Literate × Scannable)
-Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 各项的权重 w 写在 config.json → weights
-```
+分项缺少数据时按 0 计入，总分随之归零。页面用红色和 `⚠` 标记缺项模型。
 
-某维在 AA 上没有当前版本的数据时记 0：该模型总分随之为 0、必然落在榜尾，页面把该模型标红并加 `⚠`。
+当前评测、计分因子和 Elo 参照见 [bench.py](bench.py)，权重见 [config.json](config.json)。
 
 ## 常见问题
 

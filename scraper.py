@@ -450,36 +450,35 @@ def known_slugs(entries: dict[str, dict[str, dict]]) -> set[str]:
 # --------------------------------------------------------------------------- #
 def candidates(cfg_model: dict, releases: list[dict]) -> list[dict]:
     """列出所有可能匹配的 AA 发布版本（含废弃标记与发布日期）。"""
-    keys = [norm(x) for x in [cfg_model["name"], *cfg_model.get("aliases", [])] if x]
+    key = norm(cfg_model["name"])
+    if not key:
+        return []
+
     out = []
     for r in releases:
         rn = norm(r.get("name", ""))
         if not rn:
             continue
-        kind, score, key = None, 0.0, ""
-        if rn in keys:
-            kind, score, key = "exact", 1.0, rn
+        if rn == key:
+            kind, score = "exact", 1.0
+        elif rn.startswith(key):
+            kind, score = "prefix", 0.95
         else:
-            for k in keys:
-                if rn.startswith(k) and len(rn) > len(k):
-                    kind, score, key = "prefix", 0.95, k
-                    break
-            if not kind:
-                s = max(difflib.SequenceMatcher(None, k, rn).ratio() for k in keys)
-                if s >= 0.88:
-                    kind, score, key = "fuzzy", round(s, 3), keys[0]
-        if kind:
-            out.append(
-                {
-                    "slug": r["slug"],
-                    "name": r.get("name"),
-                    "date": r.get("releaseDate") or "",
-                    "deprecated": bool(r.get("deprecated")),
-                    "kind": kind,
-                    "confidence": round(score, 2),
-                    "key": key,
-                }
-            )
+            similarity = difflib.SequenceMatcher(None, key, rn).ratio()
+            if similarity < 0.88:
+                continue
+            kind, score = "fuzzy", round(similarity, 3)
+        out.append(
+            {
+                "slug": r["slug"],
+                "name": r.get("name"),
+                "date": r.get("releaseDate") or "",
+                "deprecated": bool(r.get("deprecated")),
+                "kind": kind,
+                "confidence": round(score, 2),
+                "key": key,
+            }
+        )
     order = {"exact": 0, "prefix": 1, "fuzzy": 2}
     out.sort(key=lambda c: (order[c["kind"]], c["deprecated"], -c["confidence"], c["date"]), reverse=False)
     out.sort(key=lambda c: (order[c["kind"]], c["deprecated"], -c["confidence"]))
@@ -523,11 +522,12 @@ def resolve_slug(cfg_model: dict, releases: list[dict], known: set[str]) -> dict
 
     cands = candidates(cfg_model, releases)
     if not cands:
-        # 仅用于报告：最接近的相似度
-        keys = [norm(x) for x in [name, *cfg_model.get("aliases", [])] if x]
+        # 未匹配时报告最相近名称的相似度。
+        key = norm(name)
         best = 0.0
         for r in releases:
-            best = max(best, max(difflib.SequenceMatcher(None, k, norm(r.get("name", ""))).ratio() for k in keys))
+            similarity = difflib.SequenceMatcher(None, key, norm(r.get("name", ""))).ratio()
+            best = max(best, similarity)
         return {"slug": None, "name": None, "confidence": round(best, 2), "kind": "none",
                 "deprecated": False, "release_date": None, "has_data": False, "note": None}
 

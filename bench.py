@@ -128,14 +128,13 @@ USAGE_PRICE_FIELDS: tuple[str, ...] = (
     "price1mInputTokens", "price1mOutputTokens", "cacheHitPrice", "cacheWritePrice",
 )
 
-# Elo 维度的参照模型：把成对判断的 Elo 换算成"对参照模型的胜率"，
-# 让这些维度也有真实零点（0 = 永远赢不了），从而能和通过率一起进几何平均。
-# 参照取各维中位模型，故"典型水平"落在 50。
-# 这里只写模型身份，不写 Elo：每次运行读它当次的 Elo，AA 整体重新居中时差值不变。
+# 每个 Elo 维度分别选取参照。依次以每个候选为参照，将各模型的 Elo
+# 折算为胜率 p（0 到 1），再对这些胜率计算 4p(1 − p) 的平均值。
+# 均值越高，这些模型的胜率对 Elo 差异越敏感。运行时按 slug 读取参照的 Elo。
 ELO_REFS: dict[str, str] = {
     "Brief": "minimax-m4",
-    "Literate": "glm-5-3-flash",
-    "Scannable": "deepseek-v4-1-flash-1017",
+    "Literate": "tencent-hy4",
+    "Scannable": "glm-5-4",
 }
 
 # Elo 的定义单位：400 分差 = 10:1 胜算
@@ -147,10 +146,9 @@ def win_prob(elo: float, ref_elo: float) -> float:
     return 100.0 / (1.0 + 10.0 ** ((ref_elo - elo) / ELO_SCALE))
 
 
-# 虚拟对照条目：把某个模型的指定维度固定成给定值再算一次，用来显示该维的拖累幅度。
-# 只有源模型在清单里时才生成；不复用它的分项，只改这里列出的维度。
+# 源模型在清单中时，沿用其分项，覆盖指定维度后重新计算一条虚拟对照。
 VIRTUAL_TWINS: dict[str, dict] = {
-    "GPT-6 Sol": {
+    "GPT-6.2 Sol": {
         "suffix": " 说人话版",
         "dims": {"Literate": 50.0, "Scannable": 50.0},
     },

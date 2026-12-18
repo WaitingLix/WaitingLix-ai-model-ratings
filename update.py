@@ -35,7 +35,6 @@ def load_cfg() -> dict:
 
 
 def save_cfg(cfg: dict) -> None:
-    cfg["updated_at"] = __import__("datetime").date.today().isoformat()
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
@@ -72,7 +71,7 @@ def cmd_check(names: list[str] | None = None) -> int:
     print("-" * 92)
     bad = 0
     for n in targets:
-        cm = next((m for m in cfg["models"] if m["name"] == n), {"name": n, "aa_slug": None, "aliases": []})
+        cm = next((m for m in cfg["models"] if m["name"] == n), {"name": n, "aa_slug": None})
         r = scraper.resolve_slug(cm, releases, known)
         if not r["slug"]:
             print(f"{n:<24}{'✗ 未找到':<36}{'—':<12}需手动指定 aa_slug")
@@ -104,7 +103,7 @@ def cmd_probe(names: list[str], slug: str | None = None) -> int:
     listed = {m["name"].lower(): m["name"] for m in cfg["models"]}
     targets = [listed.get(n.lower(), n) for n in names]
     extra = [
-        {"name": n, "aa_slug": slug, "aliases": []}
+        {"name": n, "aa_slug": slug}
         for n in targets
         if n.lower() not in listed
     ]
@@ -197,18 +196,18 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
             if releases and slug not in {r["slug"] for r in releases}:
                 print(f"✗ {n}: AA 上不存在 slug「{slug}」，未添加")
                 continue
-            cfg["models"].append({"name": n, "aa_slug": slug, "aliases": []})
+            cfg["models"].append({"name": n, "aa_slug": slug})
             added.append(n)
             print(f"✓ {n} -> {slug}（手动指定）")
             continue
 
         if not releases:
-            cfg["models"].append({"name": n, "aa_slug": None, "aliases": []})
+            cfg["models"].append({"name": n, "aa_slug": None})
             added.append(n)
             print(f"✓ {n}（未校验，--force）")
             continue
 
-        cm = {"name": n, "aa_slug": None, "aliases": []}
+        cm = {"name": n, "aa_slug": None}
         cands = scraper.candidates(cm, releases)
         if not cands:
             keys = [scraper.norm(n)]
@@ -232,9 +231,7 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
             print("  未添加，请用 --slug 明确指定。")
             continue
 
-        cfg["models"].append(
-            {"name": n, "aa_slug": r["slug"], "aliases": []}
-        )
+        cfg["models"].append({"name": n, "aa_slug": r["slug"]})
         added.append(n)
         flag = "（已废弃，建议换新版）" if r["deprecated"] else ""
         print(f"✓ {n} -> {r['name']}（{r['release_date'] or '日期未知'}）{flag}")

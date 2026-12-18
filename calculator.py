@@ -8,7 +8,7 @@ calculator.py — 核心打分逻辑
     Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 加权几何平均
 
     所有分项先归一到 0-100，且都有真实零点：通过率 = 解出题目的比例；
-    Elo 项 = 相对参照模型的胜率（参照见 bench.ELO_REFS），中位水平落在 50。
+    Elo 项折算成对参照模型的胜率，50 表示与参照模型持平。参照见 bench.ELO_REFS。
     缺失数据按 0 处理，总分随之为 0。
 
 三项数据（每任务成本 / 输出 token / 耗时）由 usage.py 换算后挂在每行上。
@@ -93,7 +93,7 @@ def compute(raw: dict, cfg: dict) -> dict:
         score = 1.0
         for key, w in weights.items():
             base = parts.get(key, 0.0)
-            score *= (base if base > 0 else 1e-9) ** w
+            score *= max(base, 0.0) ** w
         return score
 
     for name, rec in raw["models"].items():
