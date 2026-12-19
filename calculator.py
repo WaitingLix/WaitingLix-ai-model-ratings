@@ -33,6 +33,13 @@ RESULTS_PATH = DATA_DIR / "results.json"
 import bench  # noqa: E402
 import usage  # noqa: E402
 
+# wcwidth 与 tabulate 都可用时启用 tabulate 渲染表格。
+try:
+    import wcwidth  # noqa: F401
+    from tabulate import tabulate
+except ImportError:
+    tabulate = None
+
 DIMS = tuple(s.key for s in bench.SLOTS)
 def load_json(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
@@ -169,16 +176,30 @@ def print_table(res: dict) -> None:
     print(f"数据来源: {meta.get('source', '?')}" + ("  [降级备份]" if meta.get("degraded") else ""))
     print(f"抓取时间: {meta.get('fetched_at', '?')}   计算时间: {meta['calculated_at']}")
     print("")
-    hdr = f"{'#':>3} {'模型':<20}{'FC':>7}{'TB':>7}{'Auto':>7}{'Brief':>7}{'Lang':>7}{'总分':>9}"
-    print(hdr)
-    print("-" * len(hdr))
-    for r in res["models"]:
-        d = r["dims"]
-        star = "*" if r["partial"] else " "
-        print(
-            f"{r['rank']:>3} {r['name']:<20}{d['FC']:>7.1f}{d['TB']:>7.1f}{d['Auto']:>7.1f}"
-            f"{d['Brief']:>7.1f}{d['Lang']:>7.1f}{r['score']:>9.2f}{star}"
-        )
+    if tabulate is not None:
+        headers = ["#", "模型", "FC", "TB", "Auto", "Brief", "Lang", "总分"]
+        align = ["right", "left"] + ["right"] * 6
+        rows = []
+        for r in res["models"]:
+            d = r["dims"]
+            star = "*" if r["partial"] else ""
+            rows.append([
+                r["rank"], r["name"], f"{d['FC']:.1f}", f"{d['TB']:.1f}",
+                f"{d['Auto']:.1f}", f"{d['Brief']:.1f}", f"{d['Lang']:.1f}",
+                f"{r['score']:.2f}{star}",
+            ])
+        print(tabulate(rows, headers=headers, tablefmt="pretty", colalign=align))
+    else:
+        hdr = f"{'#':>3} {'模型':<20}{'FC':>7}{'TB':>7}{'Auto':>7}{'Brief':>7}{'Lang':>7}{'总分':>9}"
+        print(hdr)
+        print("-" * len(hdr))
+        for r in res["models"]:
+            d = r["dims"]
+            star = "*" if r["partial"] else " "
+            print(
+                f"{r['rank']:>3} {r['name']:<20}{d['FC']:>7.1f}{d['TB']:>7.1f}{d['Auto']:>7.1f}"
+                f"{d['Brief']:>7.1f}{d['Lang']:>7.1f}{r['score']:>9.2f}{star}"
+            )
     print("")
     if any(r["partial"] for r in res["models"]):
         print("* 该模型存在缺失维度，缺失项已按 0 计入，总分归零。")

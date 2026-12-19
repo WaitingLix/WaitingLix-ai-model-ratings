@@ -57,6 +57,13 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 import bench  # noqa: E402
 import manifest  # noqa: E402
 
+# wcwidth 与 tabulate 都可用时启用 tabulate 渲染表格。
+try:
+    import wcwidth  # noqa: F401
+    from tabulate import tabulate
+except ImportError:
+    tabulate = None
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 RAW_PATH = DATA_DIR / "raw.json"
@@ -941,12 +948,22 @@ def print_summary(payload: dict) -> None:
     if m.get("task_counts"):
         log("任务数: " + "、".join(f"{k} {v}" for k, v in m["task_counts"].items()))
     log("")
-    log(f"{'模型':<22}" + "".join(f"{s.code:>9}" for s in bench.SLOTS) + "  匹配")
-    log("-" * (24 + 9 * len(bench.SLOTS) + 6))
-    for name, rec in payload["models"].items():
-        cells = "".join(f"{rec['metrics'][s.key]['value']:>9.1f}" for s in bench.SLOTS)
-        flag = "OK" if not rec["missing"] else f"缺{len(rec['missing'])}项"
-        log(f"{name:<22}{cells}  {flag}")
+    if tabulate is not None:
+        headers = ["模型", *(s.code for s in bench.SLOTS), "匹配"]
+        align = ["left", *(["right"] * len(bench.SLOTS)), "left"]
+        rows = []
+        for name, rec in payload["models"].items():
+            cells = [f"{rec['metrics'][s.key]['value']:.1f}" for s in bench.SLOTS]
+            flag = "OK" if not rec["missing"] else f"缺{len(rec['missing'])}项"
+            rows.append([name, *cells, flag])
+        log(tabulate(rows, headers=headers, tablefmt="pretty", colalign=align))
+    else:
+        log(f"{'模型':<22}" + "".join(f"{s.code:>9}" for s in bench.SLOTS) + "  匹配")
+        log("-" * (24 + 9 * len(bench.SLOTS) + 6))
+        for name, rec in payload["models"].items():
+            cells = "".join(f"{rec['metrics'][s.key]['value']:>9.1f}" for s in bench.SLOTS)
+            flag = "OK" if not rec["missing"] else f"缺{len(rec['missing'])}项"
+            log(f"{name:<22}{cells}  {flag}")
     if m.get("warnings"):
         log("")
         log("告警:")
