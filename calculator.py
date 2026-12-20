@@ -1,19 +1,19 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-calculator.py — 核心打分逻辑
+calculator.py — 核心计分逻辑
 
-公式（权重 w 取自 config.json → weights）:
-    Lang  = (Literate × Scannable) ** 0.5                  # 嵌套几何平均
-    Score = FC^w × TB^w × Auto^w × Brief^w × Lang^w        # 加权几何平均
+公式（权重取自 config.json 的 weights）：
+    Lang  = (Literate × Scannable) ** 0.5          # 嵌套几何平均
+    Score = ∏ sᵢ^wᵢ                                # 加权几何平均，sᵢ 为各评分因子，wᵢ 为对应权重
 
-    所有分项先归一到 0-100，且都有真实零点：通过率 = 解出题目的比例；
-    Elo 项折算成对参照模型的胜率，50 表示与参照模型持平。参照见 bench.ELO_REFS。
-    缺失数据按 0 处理，总分随之为 0。
+    所有维度先换算到 0–100，且都有真实零点：通过率即解出题目的比例；
+    Elo 项折算成对参照模型的胜率，50 分表示与参照模型的 Elo 持平。参照见 bench.ELO_REFS。
+    维度缺失时按 0 计入，总分随之归零。
 
 三项数据（每任务成本 / 输出 token / 耗时）由 usage.py 换算后挂在每行上。
 
-用法:
+用法：
     python calculator.py            # 读取 data/raw.json -> 写出 data/results.json
 """
 from __future__ import annotations
@@ -53,9 +53,9 @@ def load_raw() -> tuple[dict, Path]:
 
 
 def display_label(name: str, aa_name: str | None) -> str:
-    """显示名：AA 名称比配置名多出的「版本/日期后缀」自动带上，
+    """显示名：AA 名称比配置名多出的“版本或日期后缀”自动带上，
     让 DeepSeek V4.1 Flash 显示成 DeepSeek V4.1 Flash 1017，与官网一致。
-    只接纯数字/点号后缀（如 1017、1103）。"""
+    只接受纯数字或点号后缀（如 1017、1103）。"""
     if not aa_name:
         return name
     if aa_name.lower().startswith(name.lower()) and len(aa_name) > len(name):
@@ -83,7 +83,7 @@ def compute(raw: dict, cfg: dict) -> dict:
     if abs(total_w - 1.0) > 1e-6:
         notes.append(f"权重合计为 {total_w:.4f}，不等于 1.0，已按配置原样计算。")
 
-    # 三项数据按参与槽位的评分权重加权平均，不另设权重
+    # 三项数据按参与槽位的评分权重加权平均
     usage_weights = {k: weights[k] for k in bench.USAGE_SLOTS}
 
     models_out = []
@@ -110,7 +110,7 @@ def compute(raw: dict, cfg: dict) -> dict:
             v = m.get("value")
             vals[d] = float(v) if isinstance(v, (int, float)) else 0.0
 
-        # 嵌套几何平均：两项的平方根等价于两项相乘后开方
+        # 嵌套几何平均：两项相乘后开方
         lang = (max(vals["Literate"], 0.0) * max(vals["Scannable"], 0.0)) ** 0.5
         score = score_of(vals, lang)
 
@@ -173,8 +173,8 @@ def compute(raw: dict, cfg: dict) -> dict:
 def print_table(res: dict) -> None:
     meta = res["meta"]
     print("")
-    print(f"数据来源: {meta.get('source', '?')}" + ("  [降级备份]" if meta.get("degraded") else ""))
-    print(f"抓取时间: {meta.get('fetched_at', '?')}   计算时间: {meta['calculated_at']}")
+    print(f"数据来源：{meta.get('source', '?')}" + ("  [降级快照]" if meta.get("degraded") else ""))
+    print(f"抓取时间：{meta.get('fetched_at', '?')}   计算时间：{meta['calculated_at']}")
     print("")
     if tabulate is not None:
         headers = ["#", "模型", "FC", "TB", "Auto", "Brief", "Lang", "总分"]
@@ -202,7 +202,7 @@ def print_table(res: dict) -> None:
             )
     print("")
     if any(r["partial"] for r in res["models"]):
-        print("* 该模型存在缺失维度，缺失项已按 0 计入，总分归零。")
+        print("* 带 * 的模型存在缺失维度，缺失项按 0 计入，总分归零。")
     for w in meta.get("warnings", []):
         print(f"! {w}")
     for n in meta.get("notes", []):

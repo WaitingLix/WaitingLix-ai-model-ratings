@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-update.py — 一条命令跑完「抓取 → 计算 → (可选) 启动网页」，并管理模型清单
+update.py — 一条命令跑完抓取、计算、导出与（可选）打开网页，并管理模型清单
 
-    python update.py                     # 更新评分（抓取 + 计算）
+    python update.py                     # 更新评分并导出页面（抓取、计算、导出）
     python update.py add "GPT-6.3"       # 新增模型（可多个）
     python update.py probe "GPT-6.3"     # 试算：抓取 + 计算，结果只打印
     python update.py remove "Step 5"     # 删除模型
@@ -42,14 +42,14 @@ def save_cfg(cfg: dict) -> None:
 def cmd_list() -> int:
     cfg = load_cfg()
     for i, m in enumerate(cfg["models"], 1):
-        slug = f"  → {m['aa_slug']}" if m.get("aa_slug") else ""
+        slug = f"  -> {m['aa_slug']}" if m.get("aa_slug") else ""
         print(f"{i:>2}. {m['name']}{slug}")
     print(f"\n共 {len(cfg['models'])} 个模型")
     return 0
 
 
 def _print_candidates(name: str, cands: list[dict]) -> None:
-    print(f"\n「{name}」在 AA 上有多个相近版本，请确认：")
+    print(f"\n“{name}”在 AA 上有多个相近版本，请确认：")
     print(f"  {'AA 名称':<34}{'发布日期':<13}{'状态':<8}slug")
     for c in cands[:6]:
         state = "已废弃" if c["deprecated"] else "有效"
@@ -58,7 +58,7 @@ def _print_candidates(name: str, cands: list[dict]) -> None:
 
 
 def cmd_check(names: list[str] | None = None) -> int:
-    """校验名字能否对上 AA，并显示会匹配到哪个版本。"""
+    """校验模型名能否匹配到 AA 条目，并显示匹配到的版本。"""
     cfg = load_cfg()
     try:
         releases, known = scraper.fetch_catalog(cfg)
@@ -67,7 +67,7 @@ def cmd_check(names: list[str] | None = None) -> int:
         return 1
 
     targets = names or [m["name"] for m in cfg["models"]]
-    print(f"\n{'配置名':<24}{'匹配到':<36}{'日期':<12}{'状态'}")
+    print(f"\n{'配置名':<24}{'匹配到':<36}{'日期':<12}{'状态与数据'}")
     print("-" * 92)
     bad = 0
     for n in targets:
@@ -77,12 +77,17 @@ def cmd_check(names: list[str] | None = None) -> int:
             print(f"{n:<24}{'✗ 未找到':<36}{'—':<12}需手动指定 aa_slug")
             bad += 1
             continue
-        state = "已废弃" if r["deprecated"] else ("有数据" if r["has_data"] else "无评测数据")
+        lifecycle = "已废弃" if r["deprecated"] else "有效"
+        data_state = "有数据" if r["has_data"] else "无评测数据"
+        state = f"{lifecycle}，{data_state}"
         print(f"{n:<24}{r['name'][:34]:<36}{(r['release_date'] or '—'):<12}{state}")
         if r["note"]:
             bad += 1
             print(f"{'':<24}  ! {r['note']}")
-    print(f"\n{len(targets)} 个模型，{bad} 个需要留意。")
+    if bad:
+        print(f"\n{len(targets)} 个模型，{bad} 个需要留意。")
+    else:
+        print(f"\n{len(targets)} 个模型，全部匹配正常。")
     return 0
 
 
@@ -113,7 +118,7 @@ def cmd_probe(names: list[str], slug: str | None = None) -> int:
         raw = scraper.scrape(probe_cfg)
         res = calculator.compute(raw, probe_cfg)
     except Exception as e:
-        print(f"[试算失败] {type(e).__name__}: {e}")
+        print(f"[试算失败] {type(e).__name__}：{e}")
         return 1
 
     for n in targets:
@@ -122,7 +127,7 @@ def cmd_probe(names: list[str], slug: str | None = None) -> int:
 
 
 def _print_probe(name: str, raw: dict, res: dict) -> None:
-    """打印一个模型的匹配结果、六个槽位、总分与三项数据。"""
+    """打印一个模型的匹配结果、六个维度、总分与三项数据。"""
     rec = raw["models"][name]
     row = next(m for m in res["models"] if m["name"] == name)
     missing = set(rec["missing"])
@@ -137,7 +142,7 @@ def _print_probe(name: str, raw: dict, res: dict) -> None:
             parts.append("已废弃")
         match = "，".join(parts)
     else:
-        match = f"未找到（模糊最高分 {rec['match_confidence']}）"
+        match = f"未找到（最高模糊相似度 {rec['match_confidence']}）"
 
     slots = "  ".join(
         f"{s.code} 缺" if s.key in missing else f"{s.code} {rec['metrics'][s.key]['value']:.1f}"
@@ -154,14 +159,14 @@ def _print_probe(name: str, raw: dict, res: dict) -> None:
 
     print(name)
     print(f"  匹配  {match}")
-    print(f"  槽位  {slots}")
+    print(f"  维度  {slots}")
     print(f"  总分  {row['score']:.2f}  Lang {row['dims']['Lang']:.1f}  "
           f"名次 {row['rank']} / {len(res['models'])}（含本次试算的模型）")
     print(f"  三项  {three}")
-    # 告警文本以「模型名: 」开头。
+    # 告警文本以“模型名：”开头。
     for w in raw["meta"]["warnings"]:
-        if w.startswith(f"{name}: "):
-            print(f"  告警  {w.removeprefix(f'{name}: ')}")
+        if w.startswith(f"{name}："):
+            print(f"  告警  {w.removeprefix(f'{name}：')}")
     print()
 
 
@@ -182,19 +187,19 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
         except Exception as e:
             print(f"[校验失败] {e}")
             if not force:
-                print("  未做改动。确认要跳过校验请加 --force")
+                print("  未做改动。确认要跳过校验请加 --force。")
                 return 1
 
     existing = {m["name"].lower() for m in cfg["models"]}
     added = []
     for n in names:
         if n.lower() in existing:
-            print(f"已存在，跳过: {n}")
+            print(f"已存在，跳过：{n}")
             continue
 
         if slug:
             if releases and slug not in {r["slug"] for r in releases}:
-                print(f"✗ {n}: AA 上不存在 slug「{slug}」，未添加")
+                print(f"✗ {n}：AA 上不存在 slug“{slug}”，未添加")
                 continue
             cfg["models"].append({"name": n, "aa_slug": slug})
             added.append(n)
@@ -216,7 +221,7 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
                 key=lambda x: -x[0],
             )
             near = [(sc, r) for sc, r in near if sc >= 0.5][:3]
-            print(f"✗ {n}: AA 上找不到该模型，未添加。")
+            print(f"✗ {n}：AA 上找不到该模型，未添加。")
             if near:
                 print("  最接近的是：" + "、".join(f"{r['name']}（{r.get('releaseDate')}）" for _, r in near))
             else:
@@ -240,7 +245,7 @@ def cmd_add(names: list[str], slug: str | None = None, force: bool = False) -> i
 
     if added:
         save_cfg(cfg)
-        print("已新增: " + ", ".join(added), flush=True)
+        print("已新增：" + "、".join(added), flush=True)
     return 0 if added else 1
 
 
@@ -254,11 +259,11 @@ def cmd_remove(names: list[str]) -> int:
         else:
             keep.append(m)
     if not removed:
-        print("清单里没有: " + ", ".join(names))
+        print("清单里没有：" + "、".join(names))
         return 1
     cfg["models"] = keep
     save_cfg(cfg)
-    print("已删除: " + ", ".join(removed), flush=True)
+    print("已删除：" + "、".join(removed), flush=True)
     return 0
 
 
@@ -285,18 +290,18 @@ def main(argv=None) -> int:
         return cmd_check(args.names or None)
     if args.action == "probe":
         if not args.names:
-            print('请给出模型名，例如: python update.py probe "GPT-6.3 Astra"')
+            print('请给出模型名，例如：python update.py probe "GPT-6.3 Astra"')
             return 1
         return cmd_probe(args.names, slug=args.slug)
     if args.action == "add":
         if not args.names:
-            print("请给出模型名，例如: python update.py add \"GPT-6.3\"")
+            print("请给出模型名，例如：python update.py add \"GPT-6.3\"")
             return 1
         if cmd_add(args.names, slug=args.slug, force=args.force) != 0:
             return 1
     elif args.action == "remove":
         if not args.names:
-            print("请给出模型名，例如: python update.py remove \"Step 5\"")
+            print("请给出模型名，例如：python update.py remove \"Step 5\"")
             return 1
         if cmd_remove(args.names) != 0:
             return 1
@@ -304,7 +309,7 @@ def main(argv=None) -> int:
     cmd = [sys.executable, "scraper.py"] + (["--allow-degraded"] if args.allow_degraded else [])
     rc = run(cmd)
     if rc == 3:
-        print("\n未更新：抓取失败，页面保持原样。")
+        print("\n未更新：抓取失败，上一次的页面保持原样。")
         return 3
     if rc not in (0, 2):  # 2 = 降级但可用
         return rc
@@ -317,7 +322,7 @@ def main(argv=None) -> int:
         if rc != 0:
             print("[警告] 静态网页导出失败")
         else:
-            # GitHub Pages 用的轻量版：图表库走 CDN，约 30 KB
+            # GitHub Pages 用的轻量版：图表库走 CDN
             run([sys.executable, "exporter.py", "--no-inline", "-o", "docs/index.html"])
 
     if args.open:
@@ -326,8 +331,8 @@ def main(argv=None) -> int:
         webbrowser.open(exporter.DEFAULT_OUT.resolve().as_uri())
 
     import exporter
-    print(f"\n完成。本地成品: {exporter.DEFAULT_OUT.name}")
-    print("在线版本: docs/index.html（走 CDN，提交后 GitHub Pages 自动发布）")
+    print(f"\n完成。本地成品：{exporter.DEFAULT_OUT.name}")
+    print("在线版：docs/index.html（图表库走 CDN，提交后由 GitHub Pages 自动发布）")
     return 0
 
 

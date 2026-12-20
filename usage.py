@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """usage.py — 三项数据（每任务成本 / 输出 token / 耗时）的换算与汇总
 
-只做算术，不读文件、不发请求。原始量由 scraper.build_usage 取好，任务数在 bench.py。
+只做算术。原始量由 scraper.build_usage 取好，任务数在 bench.py。
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ METRICS: tuple[str, ...] = ("cost", "tokens", "seconds")
 
 
 def _num(v):
-    """只认数值，bool 与其它类型一律当作没有。"""
+    """只认数值；bool 和其他类型一律视为缺失。"""
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
@@ -55,9 +55,10 @@ def per_task(row: dict | None, tasks: int) -> dict[str, float | None]:
 
 
 def compute(raw_usage: dict | None, weights: dict[str, float]) -> dict:
-    """原始量 -> 每槽位每任务值 + 加权汇总。
+    """原始量 -> 各槽位的每任务值与加权汇总。
 
-    weights 是 config.json → weights 里参与三项的那几个槽位。四个槽位都有值才汇总。
+    weights 是参与三项的槽位到权重的映射（取自 config.json 的 weights）。
+    四个槽位都有值时才汇总该指标。
     """
     raw_usage = raw_usage or {}
     per_eval: dict[str, dict[str, float | None]] = {}

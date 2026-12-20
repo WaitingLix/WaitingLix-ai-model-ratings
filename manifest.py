@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """manifest.py — AA 加密清单的引用解析与解密
 
-本模块只负责「引用解析 + 解密 + 取数」，不发请求（网络在 scraper.py）。
+本模块只负责“引用解析 + 解密 + 取数”；网络请求在 scraper.py。
 两个页面的清单结构不同，按结构分别解析：
 
     /leaderboards/models   顶层是变体数组，取 outputSpeed          -> parse_speeds
     /models                顶层是 {"models": [...]}，取发布目录    -> parse_models
 
-数据入口（每次运行都要从页面重新读：path 带哈希、key 随之变化，不能写死）：
+数据入口（每次运行都要从页面重新读：path 带哈希、key 随之变化）：
 
     1. 页面内嵌数据里的 ``"manifest":{"path":…,"key":…}``
     2. GET path 拿到密文
@@ -71,7 +71,7 @@ def read_ref(text: str) -> ManifestRef:
 def decrypt(blob: bytes, key_hex: str) -> bytes:
     """AES-256-GCM 解密。IV 取 key 的 SHA-256 前 12 字节，认证标签随密文一起给出。"""
     if AESGCM is None:
-        raise ManifestError("缺少 cryptography，请执行: python -m pip install cryptography")
+        raise ManifestError("缺少 cryptography，请执行：python -m pip install cryptography")
     try:
         key = bytes.fromhex(key_hex)
     except ValueError:
@@ -115,7 +115,7 @@ def parse_models(blob: bytes, ref: ManifestRef) -> list[dict]:
 
 
 def parse_speeds(blob: bytes, ref: ManifestRef) -> dict[str, float]:
-    """密文 -> 变体 id -> 输出速度（token/秒）。没有该字段的变体不在结果里。"""
+    """密文 -> 变体 id -> 输出速度（token/秒）。只包含有该字段的变体。"""
     payload = _payload(blob, ref)
 
     if not isinstance(payload, list) or not payload:

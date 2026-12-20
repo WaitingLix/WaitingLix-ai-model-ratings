@@ -3,15 +3,15 @@
 """
 exporter.py — 把当前评分结果导出为单文件静态网页
 
-    python exporter.py          # 生成 「标题.html」（与脚本同目录）
+    python exporter.py          # 生成 “标题.html”（与脚本同目录）
     python exporter.py -o out.html
     python exporter.py --no-inline   # 不内联 plotly.js，改用 CDN
 
-特点:
+特点：
   * 单文件自包含：plotly.js 内联，双击即可离线打开
-  * 可勾选模型与维度，图表实时重绘（纯前端 JS，无需服务）
-  * 深色 / 浅色主题切换，偏好记忆在 localStorage，首屏跟随系统
-  * 页头与页脚标注「数据更新时间 / 导出时间」，页脚附评测版本
+  * 可勾选模型与维度，图表实时重绘（纯前端 JS）
+  * 深色 / 浅色主题切换，偏好记忆在 localStorage，首次打开时跟随系统
+  * 页头标注数据更新时间与导出时间，页脚附评分公式与评测版本
 """
 from __future__ import annotations
 
@@ -221,7 +221,7 @@ CHART_JS = r"""
       font:{family:'-apple-system,"PingFang SC","Microsoft YaHei",sans-serif', size:12, color:v('--muted')},
       barmode:'group', bargap:0.28, bargroupgap:0.08,
       yaxis:{range:[0,100], gridcolor:v('--line'), color:v('--muted'), automargin:true,
-             title:{text:'分值 (0–100)', font:{size:11}}},
+             title:{text:'分值（0–100）', font:{size:11}}},
       xaxis:{tickangle:isPhone()?-40:-22, automargin:true,
              tickfont:{size:isPhone()?9:11, color:v('--ink')}, color:v('--muted')},
       legend:{orientation:'h', y:1.14, x:0, font:{size:isPhone()?9:11, color:v('--muted')}},
@@ -233,7 +233,7 @@ CHART_JS = r"""
     var ms = picked(), ds = dims();
     if(!ms.length || ds.length < 3){
       Plotly.purge('viz-radar'); Plotly.purge('viz-bar');
-      hint.textContent = !ms.length ? '请至少选择 1 个模型' : '至少选择 3 个维度';
+      hint.textContent = !ms.length ? '请至少选择 1 个模型' : '请至少选择 3 个维度';
       hint.style.display = 'block';
       return;
     }
@@ -361,21 +361,21 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     banner = ""
     if meta.get("degraded"):
         banner = (
-            f'<div class="banner">降级数据：本次未抓取成功，页面由 '
+            f'<div class="banner">降级数据：本次抓取未成功，本页由 '
             f'{html.escape(str(meta.get("fetched_at", ""))[:16].replace("T", " "))} 的快照生成'
-            f'（{html.escape(str(meta.get("degraded_reason", "原因未知")))}）。不代表当前状态。</div>'
+            f'（{html.escape(str(meta.get("degraded_reason", "原因未知")))}），数据不代表当前状态。</div>'
         )
 
     miss = [m for m in models if m.get("partial")]
     miss_note = ""
     if miss:
         miss_note = (
-            '<p class="note">⚠ '
+            '<p class="note">⚠ 缺失维度按 0 计入，以下模型总分为 0：'
             + "、".join(
-                f'{html.escape(m.get("label") or m["name"])}（缺失 {html.escape("/".join(m["missing"]))}，按 0 计入）'
+                f'{html.escape(m.get("label") or m["name"])}（缺 {html.escape("、".join(m["missing"]))}）'
                 for m in miss
             )
-            + "。缺失项按 0 计入，该模型总分随之为 0。</p>"
+            + "。</p>"
         )
 
     bv = meta.get("bench_versions") or {}
@@ -400,9 +400,9 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
         for key in ("Brief", "Literate", "Scannable"):
             slug = (refs.get(key) or {}).get("slug")
             if slug:
-                items.append(f"{key} 对 {label_of.get(slug) or slug}")
+                items.append(f"{key} 取 {label_of.get(slug) or slug}")
         if items:
-            ref_sentence = "参照：" + "、".join(items) + "。"
+            ref_sentence = "Elo 参照：" + "，".join(items) + "。"
 
     page = f"""<!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
@@ -421,7 +421,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
       <p class="sub">{html.escape(content.SUBTITLE)}</p>
       <div class="stamp"><span class="dot"></span>数据更新于 {data_time}　·　导出 {build_time}</div>
     </div>
-    <button id="theme-btn" class="theme-btn" title="切换深色/浅色" aria-label="切换主题">☾</button>
+    <button id="theme-btn" class="theme-btn" title="切换主题" aria-label="切换主题">☾</button>
   </header>
 
   <section class="card intro">
@@ -435,8 +435,8 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     <h2>综合排名</h2>
     {ranking.render(models)}
     <p class="scroll-hint">← 左右滑动查看全部模型 →</p>
-    <p class="note">总分区间 0–100：各项先归一到 0–100，再取加权几何平均。
-    Briefcase 与 Personality 原始值是 Elo，折算为“相对参照模型的胜率”（400 分差 = 10:1 胜算），故 50 表示与参照模型五五开。
+    <p class="note">总分范围 0–100：各维度先换算到 0–100，再取加权几何平均。
+    AA-Briefcase 与 AA-PersonalityBench 的原始值是 Elo，已折算为相对参照模型的胜率（400 分差 = 10:1 胜算），50 分表示与参照模型的 Elo 持平。
     {ref_sentence}</p>
     {miss_note}
   </section>
@@ -460,7 +460,7 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
     </div>
     <div class="viewtabs">
       <button class="viewtab on" data-view="radar">雷达图</button>
-      <button class="viewtab" data-view="bar">分组柱状</button>
+      <button class="viewtab" data-view="bar">分组柱状图</button>
       <span class="viz-hint" id="viz-hint"></span>
     </div>
     <div id="viz-radar"></div>
@@ -470,9 +470,9 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
 
   <footer>
     数据源：Artificial Analysis（<a href="https://artificialanalysis.ai">artificialanalysis.ai</a>），
-    版权归其所有，本页仅为个人研究用途的二次加工。<br>
+    版权归其所有；本页仅为个人研究用途的二次加工。<br>
     评分公式：<code>{html.escape(str(meta.get("formula", "")))}</code><br>
-    {ver_txt}图表库 Plotly.js（MIT）
+    {ver_txt}图表库：Plotly.js（MIT）
   </footer>
 </div>
 {plotly_tag}
@@ -522,7 +522,7 @@ def main(argv=None) -> int:
         print(f"[配置错误] {e}")
         return 1
     path = build(args.output, embed_js=not args.no_inline)
-    print(f"已导出: {path}  ({path.stat().st_size / 1024:.0f} KiB)")
+    print(f"已导出：{path}（{path.stat().st_size / 1024:.0f} KiB）")
     return 0
 
 

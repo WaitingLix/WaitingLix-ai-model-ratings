@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """ranking.py — 综合排名的柱状图
 
-每个模型一根柱：柱高是总分（纵轴 0–100），柱身用厂商色，柱上标总分。
-柱子下面依次是厂商 logo、斜放的名字、逐项细项分数；细项的行标签在左侧，各列与柱子对齐。
+每个模型一根柱子：柱高是总分（纵轴 0–100），柱身用厂商色，柱上标总分。
+柱子下面依次是厂商 logo、斜放的名字、各维度分数；行标签在左侧，各列与柱子对齐。
 
 厂商色在深浅底上的可读性由 palette.py 统一处理：页面只带 data-color，脚本按当前主题上色。
 
@@ -25,7 +25,7 @@ _LOGO_CACHE: dict | None = None
 
 
 def load_logos() -> dict:
-    """读取 assets/logos.json（厂商 slug -> data URI）。缺失时返回空字典，不影响图表。"""
+    """读取 assets/logos.json（厂商 slug -> data URI）。缺失时返回空字典，图表照常渲染。"""
     global _LOGO_CACHE
     if _LOGO_CACHE is None:
         path = Path(__file__).resolve().parent / "assets" / "logos.json"
@@ -88,7 +88,7 @@ CSS = """
 .rk-logo img{width:16px; height:16px; object-fit:contain; border-radius:3px; background:var(--logo-plate)}
 .rk-name{position:relative; height:var(--rk-name-h)}
 /* 名字块绕右边缘中点斜放：名字块的水平中心落在柱心正下方，第一行的顶边贴着名字区顶部。
-   脚本按每个名字的实际宽度逐个定位；这里的值是脚本没运行时的兜底，按最宽的名字算 */
+   脚本按每个名字的实际宽度逐个定位；这里的值是脚本没运行时的回退值，按最宽的名字算 */
 .rk-name>span{position:absolute; right:calc(50% - var(--rk-name-max) * var(--rk-cos) / 2);
               top:calc(2px + var(--rk-line) * var(--rk-cos) / 2);
               width:max-content; max-width:var(--rk-name-max); text-align:center; overflow-wrap:anywhere;
@@ -130,7 +130,7 @@ JS = r"""
       el.style.top = (2 + h * COS / 2).toFixed(2) + 'px';
       last = {w: w, h: h};
     });
-    // 最后一个名字最靠右：超出半列的部分由右侧留白吸收，多留 2px 容纳文字行框的溢出
+    // 最后一个名字最靠右：超出半列的部分由右侧留白容纳，多留 2px 给文字行框的溢出
     root.style.setProperty('--rk-pad',
       (Math.max(0, last.w * COS / 2 + last.h * SIN / 2 - COL_MIN / 2) + 2).toFixed(2) + 'px');
   }
@@ -172,8 +172,8 @@ def render(models: list[dict], logos: dict | None = None) -> str:
             else ""
         )
         flag = (
-            f'<span class="rk-flag" title="缺失：{html.escape("/".join(sorted(missing)))}，'
-            f'按 0 计入，总分归零">⚠</span>'
+            f'<span class="rk-flag" title="缺失：{html.escape("、".join(sorted(missing)))}，'
+            f'按 0 计入，总分为 0">⚠</span>'
             if partial
             else ""
         )
@@ -186,7 +186,7 @@ def render(models: list[dict], logos: dict | None = None) -> str:
         dims = []
         for key in HEADERS:
             miss = key in missing or (key == "Lang" and {"Literate", "Scannable"} & missing)
-            tip = ' title="AA 上无该项数据，按 0 计入"' if miss else ""
+            tip = ' title="AA 上没有该项数据，按 0 计入"' if miss else ""
             dims.append(f'<div class="rk-dim{" miss" if miss else ""}"{tip}>{d[key]:.1f}</div>')
 
         col_cls = "rk-col virt" if virtual else "rk-col"
@@ -210,7 +210,7 @@ def render(models: list[dict], logos: dict | None = None) -> str:
     labels = "".join(f'<div class="rk-dim">{h}</div>' for h in HEADERS)
     ang = math.radians(t["name_angle"])
     cos, sin = math.cos(ang), math.sin(ang)
-    # 右侧留白兜住最后一个名字超出半列的部分；脚本会按它的实际宽度重算，这里按最宽、三行的名字算
+    # 右侧留白容纳最后一个名字超出半列的部分；脚本会按它的实际宽度重算，这里按最宽、三行的名字算
     pad = max(0.0, t["name_max"] * cos / 2 + 3 * _NAME_LINE * sin / 2 - t["col_min"] / 2) + 2
     style = (
         f"--rk-n:{len(models)};--rk-side-w:{t['side_w']}px;--rk-col-min:{t['col_min']}px;"

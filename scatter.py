@@ -5,7 +5,7 @@
 三个图共用一个坐标系，切换标签换横轴。横轴用 log10 变换后的线性轴：视觉上是对数刻度，
 但刻度、网格线、标注都在线性坐标里，避开 plotly 对数轴上 annotation / shape 的坐标换算坑。
 
-本模块只负责「数据准备 + 页面片段」。数据来自 results.json 的 models[].usage 与 models[].score。
+本模块只负责“数据准备 + 页面片段”。数据来自 results.json 的 models[].usage 与 models[].score。
 
 对外接口：
     TUNING            可调参数，页面 JS 只读这份配置
@@ -78,7 +78,7 @@ def fmt_cost_tick(v: float) -> str:
 
 
 def fmt_tokens_tick(v: float) -> str:
-    return f"{v / 10000:g}万"
+    return f"{v / 10000:g} 万"
 
 
 def fmt_minutes_tick(v: float) -> str:
@@ -133,7 +133,7 @@ CHARTS = [
 
 
 def pareto(points: list[dict]) -> list[dict]:
-    """AA 的做法：按 x 升序，只保留 y 严格高于所有更便宜点的点。前沿只由真实评测结果算出。"""
+    """AA 的做法：按 x 升序，只保留 y 严格高于左侧所有点的点。前沿只由真实评测结果算出。"""
     best: dict[float, dict] = {}
     for p in points:
         if p["virtual"]:
@@ -166,7 +166,7 @@ def log_ticks(lo: float, hi: float, majors: list[float], minors: list[float]):
 
 
 def _model_points(models: list[dict], metric: str) -> list[dict]:
-    """挑出这一项有值的模型。取不到值的模型不画点。"""
+    """挑出这一项有值的模型。"""
     pts = []
     for m in models:
         u = m.get("usage") or {}
@@ -429,7 +429,7 @@ JS = r"""
 
   var state = {pos:null, annos:null, hl:null, dotBase:0, c:null, pad:null, w:0, h:0};
 
-  // 自己画的提示框：背景透明度完全由 CSS 的 rgba 决定，不依赖 plotly 的 hoverlabel
+  // 自绘提示框：背景透明度完全由 CSS 的 rgba 决定
   function showTip(q){
     var c = state.c, p = q.p;
     tipEl.innerHTML = '<b>' + p.name + '</b><br>厂商：' + p.creator
@@ -490,8 +490,8 @@ JS = r"""
       });
     }
     var dotBase = traces.length;
-    // 每个点一条 trace：层级各自独立。提示框自己画浮层，不走 plotly 的 hoverlabel
-    // ——它的背景透明度在不同环境下表现不一致。
+    // 每个点各占一条 trace，层级彼此独立。提示框自绘浮层，因为 plotly 的 hoverlabel
+    // 背景透明度在不同环境下表现不一致。
     pos.forEach(function(q){
       var p = q.p;
       traces.push({
@@ -614,8 +614,8 @@ JS = r"""
     });
   });
 
-  // 编号对照表：鼠标移上去等于"选中查看这个模型"，把它提到最前。
-  // 按当前图里实际有值的模型重建：某一项取不到值的模型不该出现在这一项的对照表里。
+  // 编号对照表：鼠标移上去等于“选中查看这个模型”，把它提到最前。
+  // 按当前图里实际有值的模型重建。
   var lg = document.getElementById('sc-legend');
   lg.style.gridTemplateColumns = 'repeat(auto-fill,minmax(' + T.legend.col_min + 'px,1fr))';
   function renderLegend(c){
@@ -663,7 +663,7 @@ JS = r"""
 
 
 def render(models: list[dict], note: str = "") -> str:
-    """生成卡片 HTML（含图表数据）。三项数据都取不到时只给一句说明，不放图表。"""
+    """生成卡片 HTML（含图表数据）。三项数据都取不到时只给一句说明。"""
     payload = build_payload(models)
     note_html = f'<p class="note">{html.escape(note)}</p>' if note else ""
     if not payload["charts"]:

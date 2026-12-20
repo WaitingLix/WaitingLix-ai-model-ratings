@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """palette.py — 厂商色在页面底色上的可读性规则（各图表共用）
 
-页面上的图形一律用厂商色上色。厂商色是按浅色底设计的，深色底上会看不见（OpenAI 的 #1f1f1f），
-所以按对比度统一调整：图形叠在卡片底色上之后，与底色的对比度低于 MIN_CONTRAST 时，
-朝底色的反方向调（深色底提亮、浅色底压暗）。叠在彩色图形上的文字用 APCA 在黑字与白字里
+页面上的图形一律使用厂商色。厂商色是为浅色底设计的，放到深色底上几乎看不见（OpenAI 的 #1f1f1f），
+所以按对比度统一调整：图形叠到卡片底色上后，与底色的对比度低于 MIN_CONTRAST 时，
+就朝与底色相反的方向调整（深色底提亮、浅色底压暗）。叠在彩色图形上的文字用 APCA 在黑字与白字中
 挑感知对比度更高的那个。
 
 对外接口：
@@ -19,7 +19,7 @@ JS = r"""
 (function(){
   var MIN_CONTRAST = %d;
 
-  // 颜色统一解析成 [r,g,b]：十六进制、rgb()/rgba() 字符串、数组都能吃。
+  // 颜色统一解析成 [r,g,b]：十六进制、rgb()/rgba() 字符串、数组都接受。
   function parseColor(c){
     if(Array.isArray(c)) return c;
     var s = String(c === undefined || c === null ? '#888' : c).trim();
@@ -54,7 +54,7 @@ JS = r"""
   // 颜色 c 按不透明度 alpha 叠在底色 base 上之后，实际看到的颜色
   function over(c, alpha, base){ return mix(c, 1 - alpha, base); }
 
-  // 厂商色叠在底色上与底色的对比度不足时，朝底色的反方向调整
+  // 厂商色叠在底色上的对比度不足时，朝与底色相反的方向调整
   function legible(c, alpha, base){
     var color = parseColor(c), bg = parseColor(base);
     if(contrast(over(color, alpha, bg), bg) >= MIN_CONTRAST) return color;

@@ -1,6 +1,6 @@
 # 第三方声明
 
-本项目代码以 MIT-0 发布（见 [LICENSE](LICENSE)），但以下第三方组件与数据各有其许可，不受本项目许可影响。
+本项目代码以 MIT-0 发布（见 [LICENSE](LICENSE)）。下列第三方组件与数据各有其许可，不受本项目许可影响。
 
 ## 运行时依赖
 
@@ -8,11 +8,14 @@
 | --- | --- | --- | --- |
 | [requests](https://pypi.org/project/requests/) | ≥2.31 | Apache License 2.0 | https://github.com/psf/requests |
 | [plotly.py](https://pypi.org/project/plotly/) | ≥5.20 | MIT | https://github.com/plotly/plotly.py |
+| [cryptography](https://pypi.org/project/cryptography/) | ≥42.0 | Apache-2.0 或 BSD-3-Clause | https://github.com/pyca/cryptography |
 | Python (CPython) | 3.10+ | PSF License 2.0 | https://www.python.org |
+
+`tabulate` 与 `wcwidth` 为可选依赖，均为 MIT 许可，仅在已安装时用于对齐控制台表格。
 
 ## 导出网页中内嵌的组件
 
-导出的 HTML 为单文件，内联了 **plotly.js**，因此该文件再分发时需一并保留其许可声明。
+默认导出的 HTML 为单文件，内联了 **plotly.js**；再分发该文件时需一并保留其许可声明。
 页面末尾已内嵌下列声明：
 
 ```
