@@ -37,20 +37,17 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 
 ## 怎么改
 
-| 想做的事 | 改哪里 | 命令 |
-| --- | --- | --- |
-| 调权重 | `config.json` -> `weights` | `python calculator.py && python exporter.py` |
-| 试算模型 | — | `python update.py probe "模型名"`（同名歧义时加 `--slug`） |
-| 加模型 | — | `python update.py add "模型名"`（同名歧义时加 `--slug`） |
-| 删模型 | — | `python update.py remove "模型名"` |
-| 看清单 | — | `python update.py list` |
-| 校验名称匹配 | — | `python update.py check` |
-| 换评测版本 | `bench.py` -> `SLOTS` 指向的条目 | `python update.py` |
+评测口径集中在 `bench.py`：`SOURCES` 声明评测来源、版本与任务数，`SLOTS` 把网页的各列绑定到来源字段。
 
-- `weights` 的键必须与 `bench.py` 里的评分因子一致，不一致时启动即报错。
-- 手动编辑模型清单时，填写榜单名称 `name` 和对应的 AA slug `aa_slug`；`add` 会把匹配到的 slug 写入清单。
-- 评测口径（用哪个 benchmark、哪个版本、对应评测接口里哪个字段、Elo 参照模型）统一在 `bench.py`。
-- 成本 / 输出 token / 耗时三项的口径在 `bench.py` 与 `usage.py`，按 `weights` 中参与这三项的评分因子权重进行加权平均。
+| 事项 | 操作 |
+| --- | --- |
+| 调整权重 | 改 `config.json` 的 `weights`，再执行 `python calculator.py && python exporter.py`；权重键须与 `bench.py` 的评分因子一致。 |
+| 更换评测版本 | 改 `bench.py` 的 `SOURCES` 里对应来源：接口 slug 带版本时改 `api`，不带时改 `version`，并依据 AA 评测页同步核对 `tasks`；再执行 `python update.py`。 |
+| 试算模型 | `python update.py probe "模型名"`（名称有歧义时加 `--slug`） |
+| 添加模型 | `python update.py add "模型名"`（名称有歧义时加 `--slug`） |
+| 删除模型 | `python update.py remove "模型名"` |
+| 查看清单 | `python update.py list` |
+| 校验名称匹配 | `python update.py check` |
 
 ## 评分方法
 
@@ -60,6 +57,8 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 2. **总分采用加权几何平均。** 目的是让短板更明显地拉低总分，减少高分项对低分项的补偿。设各维度分数为 `sᵢ`，对应权重为 `wᵢ`，总分为 `s₁^w₁ × … × sₙ^wₙ`。
 
 维度缺少数据时按 0 计入，总分随之归零；页面用红色和 `⚠` 标记缺数据的模型。
+
+成本 / 输出 token / 耗时三项，按 `weights` 中参与这三项的评分因子权重进行加权平均。
 
 当前评测版本、评分因子和 Elo 参照见 [bench.py](bench.py)，权重见 [config.json](config.json)。
 

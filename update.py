@@ -145,7 +145,7 @@ def _print_probe(name: str, raw: dict, res: dict) -> None:
         match = f"未找到（最高模糊相似度 {rec['match_confidence']}）"
 
     slots = "  ".join(
-        f"{s.code} 缺" if s.key in missing else f"{s.code} {rec['metrics'][s.key]['value']:.1f}"
+        f"{s.key} 缺" if s.key in missing else f"{s.key} {rec['metrics'][s.key]['value']:.1f}"
         for s in bench.SLOTS
     )
     three = "  ".join(

@@ -50,7 +50,7 @@ TUNING = {
 _NAME_LINE = 13     # 名字的行高（像素）
 _SCORE_LINE = 16    # 柱上数字的行高（像素）
 
-HEADERS = tuple(s.code for s in bench.SLOTS) + (bench.LANG.code,)
+HEADERS = tuple(s.key for s in bench.SLOTS) + (bench.LANG.key,)
 
 
 def _name_height() -> int:

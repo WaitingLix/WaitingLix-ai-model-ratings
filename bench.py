@@ -3,110 +3,76 @@
 """bench.py — 评测口径的唯一定义处
 
 设计约束：
-  * 一个 benchmark 的原子单位是 (slug, version)，id 写作 ``slug@version``，
-    由 ``Bench.id`` 生成，版本变化必然改变 id。``family`` 是显示名。
-  * 换 benchmark 时新增一条并把槽位指过去，槽位只声明当前指向哪个条目。
-  * 槽位（表格的一列）与具体条目解耦：槽位是页面契约，条目是可替换的内容。
-  * ``api`` 是该评测在 AA 评测接口里的 slug，取数走
-    ``/api/evaluations/{api}/models``（见 scraper.fetch_eval_models）。
-  * ``field`` 是**该评测接口条目里**的字段路径，点号分隔（如 ``judged.scores.literate``）：
-    每个评测一个接口，条目里 ``score`` 就是该评测的原始分，少数评测有更细的子字段。
-  * ``tasks`` 是该评测版本的任务数，与 (slug, version) 绑定写死。0 表示未记录。
-  * 这里只描述事实与配置。告警文本只写“看到了什么”。
+  * 每个 AA 评测来源对应一条 Source 声明；Slot 绑定来源、字段与标度，
+    同一来源的多个指标共用一份版本与任务数。
+  * ``field`` 是来源接口条目里的字段路径，点号分隔（如 ``judged.scores.literate``）：
+    每个来源一个接口，条目里的 ``score`` 就是该评测的原始分，少数评测有更细的子字段。
+  * 版本、任务数与字段的核对在 aa.py（AA 适配层）；Source 各字段的含义见 aa.Source。
 
 对外接口：
-    BENCHMARKS   所有已知条目（含暂未启用的）
+    SOURCES      当前启用的评测来源
+    SOURCE_BY_KEY  来源 key -> Source
     SLOTS        当前启用的六个计分槽位，顺序即表格列序
     LANG         派生列（√(Literate × Scannable)）
-    active()     槽位 -> 条目
-    versions()   页头/元数据用的 family -> version 映射
-    task_counts()  当前启用条目 id -> 任务数
-    fetch_targets()  本次需要拉取数据的条目（启用的 + 可能更新的同族条目）
-    audit()      版本巡检，返回事实性提示
-    coverage()   某字段在给定对象集合中的命中情况
-    USAGE_SLOTS / PRICE_SLOT  三项数据（成本 / 输出 token / 耗时）的口径
+    active()     槽位 -> 来源声明
+    slot_of()    槽位 -> 槽位声明
+    active_sources()  当前启用的来源，按声明顺序
+    task_counts()  来源 key -> 任务数
+    validate()   检查口径配置是否自洽
+    check_weights()  权重键与评分因子是否一致
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+
+import aa
 
 
 class ConfigError(RuntimeError):
-    """口径配置自相矛盾（条目缺失、id 与 family/version 不符、同族多版本并存）。"""
-
-
-@dataclass(frozen=True)
-class Bench:
-    """一个具体的评测口径：(slug, version) 的唯一组合，id 由两者拼成。
-
-    api       该评测在 AA 评测接口里的 slug（``/api/evaluations/{api}/models``）
-    field     该评测接口条目里的字段路径，点号分隔（如 ``judged.scores.literate``）
-    site_fmt  页头写法，{v} 为版本号；空字符串表示不在页头展示
-    tasks     该版本的任务数；0 表示未记录
-    """
-
-    slug: str
-    family: str
-    version: str
-    api: str
-    field: str
-    scale: str
-    order: int  # 同一 family 内的代际序号，仅用于判断“有没有更新的”
-    site_fmt: str = ""
-    tasks: int = 0
-
-    @property
-    def id(self) -> str:
-        return f"{self.slug}@{self.version.lower()}"
-
-
-# 已知条目。槽位只指向显式选中的条目，其余保留在册备用。
-# tasks 与 (slug, version) 绑定：换版本或换 benchmark 时一并修改这一行。
-BENCHMARKS: dict[str, Bench] = {
-    b.id: b
-    for b in (
-        Bench("frontiercode", "FrontierCode", "2.0", "frontiercode-2-0", "score", "fraction", 20,
-              site_fmt="FrontierCode-AA {v}", tasks=132),
-        Bench("frontiercode", "FrontierCode", "1.0", "frontiercode", "score", "fraction", 10,
-              site_fmt="FrontierCode-AA {v}"),
-        Bench("terminalbench", "Terminal-Bench", "4.1", "terminalbench-4-1", "score", "fraction", 41,
-              site_fmt="Terminal-Bench {v}", tasks=66),
-        Bench("terminalbench", "Terminal-Bench", "4.0", "terminalbench-4-0", "score", "fraction", 40,
-              site_fmt="Terminal-Bench {v}"),
-        Bench("automationbench", "AutomationBench", "AA", "automationbench-aa", "score", "fraction", 1,
-              tasks=657),
-        Bench("briefcase", "Briefcase", "1.1", "aa-briefcase", "score", "elo_div20", 11,
-              site_fmt="AA-Briefcase v{v}", tasks=91),
-        Bench("personalitybench.literate", "PersonalityBench", "1.0", "aa-personalitybench",
-              "judged.scores.literate", "elo_div20", 10),
-        Bench("personalitybench.scannable", "PersonalityBench", "1.0", "aa-personalitybench",
-              "judged.scores.scannable", "elo_div20", 10),
-    )
-}
+    """口径配置自相矛盾（来源缺失、槽位引用错误、权重键不符等）。"""
 
 
 @dataclass(frozen=True)
 class Slot:
-    """表格的一列。bench 指向当前启用的条目，derived 表示由其他列算出。"""
+    """表格的一列。
+
+    key      数据键、config.json 的权重键，也是表格列头。
+    label    页面与告警里展示的完整名称。
+    source   对应 bench.SOURCES 的 key；派生列为空。
+    field    来源接口条目里的字段路径，点号分隔（如 judged.scores.literate）。
+    scale    原始值到 0–100 的归一化方式：fraction 把 0–1 的通过率乘 100，
+             elo_div20 在给定 Elo 参照时按 bench.win_prob 折算为对参照模型的胜率。
+    derived  为真时表示派生列，由其他列算出。
+    """
 
     key: str
-    code: str
     label: str
-    bench: str
+    source: str = ""
+    field: str = ""
+    scale: str = ""
     derived: bool = False
 
 
+# 评测来源。顺序即页脚列出来源的顺序；字段语义与版本锁定规则见 aa.Source。
+SOURCES: tuple[aa.Source, ...] = (
+    aa.Source("frontiercode", "FrontierCode-AA", "frontiercode-2-0", tasks=132),
+    aa.Source("terminalbench", "Terminal-Bench", "terminalbench-4-1", tasks=66),
+    aa.Source("automationbench", "AutomationBench-AA", "automationbench-aa", version="1.5", tasks=100),
+    aa.Source("briefcase", "AA-Briefcase", "aa-briefcase", version="1.1", tasks=91),
+    aa.Source("personalitybench", "AA-PersonalityBench", "aa-personalitybench"),
+)
+SOURCE_BY_KEY: dict[str, aa.Source] = {s.key: s for s in SOURCES}
+
 # 槽位顺序即表格列序；改这里等于改页面版式，必须同步确认导出结果。
 SLOTS: tuple[Slot, ...] = (
-    Slot("FC", "FC", "FrontierCode", "frontiercode@2.0"),
-    Slot("TB", "TB", "Terminal-Bench", "terminalbench@4.1"),
-    Slot("Auto", "Auto", "AutomationBench", "automationbench@aa"),
-    Slot("Brief", "Brief", "Briefcase", "briefcase@1.1"),
-    Slot("Literate", "Literate", "Literate", "personalitybench.literate@1.0"),
-    Slot("Scannable", "Scannable", "Scannable", "personalitybench.scannable@1.0"),
+    Slot("FC", "FrontierCode", "frontiercode", "score", "fraction"),
+    Slot("TB", "Terminal-Bench", "terminalbench", "score", "fraction"),
+    Slot("Auto", "AutomationBench", "automationbench", "score", "fraction"),
+    Slot("Brief", "Briefcase", "briefcase", "score", "elo_div20"),
+    Slot("Literate", "Literate", "personalitybench", "judged.scores.literate", "elo_div20"),
+    Slot("Scannable", "Scannable", "personalitybench", "judged.scores.scannable", "elo_div20"),
 )
-LANG = Slot("Lang", "Lang", "Lang", "", derived=True)
+LANG = Slot("Lang", "Lang", derived=True)
 ALL_SLOTS: tuple[Slot, ...] = SLOTS + (LANG,)
 
 # 参与总分合成的评分因子（Literate / Scannable 先合成 Lang）
@@ -120,13 +86,6 @@ USAGE_SLOTS: tuple[str, ...] = ("FC", "TB", "Auto", "Brief")
 
 # 单价只有这个槽位的评测接口条目带；其余槽位的成本按变体 id 去它那里取价。
 PRICE_SLOT = "Brief"
-
-# 三项数据在评测接口条目里的字段名（scraper 按这些名字读，calculator 按这些名字算）。
-USAGE_TOKEN_FIELDS: tuple[str, ...] = ("answerTokens", "reasoningTokens")
-USAGE_CACHE_FIELDS: tuple[str, ...] = ("nonCacheInput", "cacheRead", "cacheWrite")
-USAGE_PRICE_FIELDS: tuple[str, ...] = (
-    "price1mInputTokens", "price1mOutputTokens", "cacheHitPrice", "cacheWritePrice",
-)
 
 # 每个 Elo 维度分别选取参照。依次以每个候选为参照，将各模型的 Elo
 # 折算为胜率 p（0 到 1），再对这些胜率计算 4p(1 − p) 的平均值。
@@ -155,88 +114,93 @@ VIRTUAL_TWINS: dict[str, dict] = {
 }
 
 
-def active(slot_key: str) -> Bench:
-    """槽位当前指向的条目。找不到就报错。"""
-    slot = next((s for s in SLOTS if s.key == slot_key), None)
+def slot_of(slot_key: str) -> Slot:
+    """按 key 找槽位声明。找不到就报错。"""
+    slot = next((s for s in ALL_SLOTS if s.key == slot_key), None)
     if slot is None:
         raise ConfigError(f"未知槽位：{slot_key}")
-    b = BENCHMARKS.get(slot.bench)
-    if b is None:
-        raise ConfigError(f"槽位 {slot_key} 指向的条目不存在：{slot.bench}")
-    return b
+    return slot
 
 
-def versions() -> dict[str, str]:
-    """family -> version，供 meta.bench_versions 使用（页头读取该结构）。"""
-    out: dict[str, str] = {}
-    for slot in SLOTS:
-        b = active(slot.key)
-        out.setdefault(b.family, b.version)
-    return out
+def active(slot_key: str) -> aa.Source:
+    """槽位当前指向的来源声明。找不到就报错。"""
+    slot = slot_of(slot_key)
+    if slot.derived or not slot.source:
+        raise ConfigError(f"槽位 {slot_key} 没有对应的评测来源")
+    src = SOURCE_BY_KEY.get(slot.source)
+    if src is None:
+        raise ConfigError(f"槽位 {slot_key} 指向的来源不存在：{slot.source}")
+    return src
+
+
+def active_sources() -> tuple[aa.Source, ...]:
+    """当前被槽位用到的来源，按声明顺序。"""
+    used = {s.source for s in SLOTS if s.source}
+    return tuple(s for s in SOURCES if s.key in used)
 
 
 def task_counts() -> dict[str, int]:
-    """当前启用条目 id -> 任务数，只含记录了任务数的条目（按槽位顺序去重）。"""
-    out: dict[str, int] = {}
-    for slot in SLOTS:
-        b = active(slot.key)
-        if b.tasks:
-            out.setdefault(b.id, b.tasks)
-    return out
-
-
-def fetch_targets() -> tuple[Bench, ...]:
-    """本次需要拉取数据的条目：当前启用的，加上注册表内可能更新的同族条目。
-
-    后者供 audit() 做版本巡检。
-    """
-    need: dict[str, Bench] = {}
-    for slot in SLOTS:
-        cur = active(slot.key)
-        need[cur.id] = cur
-        for b in BENCHMARKS.values():
-            if b.family == cur.family and b.order > cur.order:
-                need[b.id] = b
-    return tuple(need.values())
+    """返回记录了任务数的来源 key -> 任务数。"""
+    return {s.key: s.tasks for s in active_sources() if s.tasks is not None}
 
 
 def validate() -> None:
     """检查口径配置是否自洽，所有问题一次列出。"""
     problems: list[str] = []
 
-    for key, b in BENCHMARKS.items():
-        if key != b.id:
-            problems.append(f"条目键 {key} 与条目自身的 id {b.id} 不一致")
-        if not b.api:
-            problems.append(f"{b.id}：未指定评测接口 slug")
-        if not b.field:
-            problems.append(f"{b.id}：未指定字段")
-        if b.scale not in ("fraction", "percent", "elo_div20"):
-            problems.append(f"{b.id}：未知的归一化方式 {b.scale}")
-        if not isinstance(b.tasks, int) or isinstance(b.tasks, bool) or b.tasks < 0:
-            problems.append(f"{b.id}：tasks 应为非负整数，当前 {b.tasks!r}")
+    keys: set[str] = set()
+    apis: set[str] = set()
+    for s in SOURCES:
+        if not s.key:
+            problems.append("来源缺少 key")
+            continue
+        if s.key in keys:
+            problems.append(f"来源 key 重复：{s.key}")
+        keys.add(s.key)
+        if not s.name:
+            problems.append(f"来源 {s.key}：未指定来源名")
+        if not s.api:
+            problems.append(f"来源 {s.key}：未指定评测接口 slug")
+        if s.api in apis:
+            problems.append(f"来源 {s.key}：评测接口 {s.api} 被多条来源声明共用")
+        apis.add(s.api)
+        if s.version is not None and not isinstance(s.version, str):
+            problems.append(f"来源 {s.key}：version 应为字符串或留空，当前 {s.version!r}")
+        if s.tasks is not None and (
+            not isinstance(s.tasks, int) or isinstance(s.tasks, bool) or s.tasks <= 0
+        ):
+            problems.append(f"来源 {s.key}：tasks 应为正整数或留空，当前 {s.tasks!r}")
 
-    measured: dict[tuple[str, str, str, str], str] = {}
-    for b in BENCHMARKS.values():
-        combo = (b.family, b.version, b.api, b.field)
+    measured: dict[tuple[str, str], str] = {}
+    used: set[str] = set()
+    slot_keys: set[str] = set()
+    for slot in ALL_SLOTS:
+        if not slot.key or slot.key in slot_keys:
+            problems.append(f"槽位 key 缺失或重复：{slot.key!r}")
+        slot_keys.add(slot.key)
+        if slot.derived:
+            continue
+        src = SOURCE_BY_KEY.get(slot.source)
+        if src is None:
+            problems.append(f"槽位 {slot.key} 指向的来源不存在：{slot.source}")
+        else:
+            used.add(slot.source)
+        if not slot.field:
+            problems.append(f"槽位 {slot.key}：未指定字段")
+        if slot.scale not in ("fraction", "elo_div20"):
+            problems.append(f"槽位 {slot.key}：未知的归一化方式 {slot.scale}")
+        combo = (slot.source, slot.field)
         if combo in measured:
             problems.append(
-                f"{b.id} 与 {measured[combo]} 是同一测量（{b.family} {b.version} / {b.api} / {b.field}）"
+                f"槽位 {slot.key} 与 {measured[combo]} 读取同一来源的同一字段"
+                f"（{slot.source} / {slot.field}）"
             )
-        measured[combo] = b.id
+        measured[combo] = slot.key
 
-    seen: dict[str, str] = {}
-    for slot in SLOTS:
-        b = BENCHMARKS.get(slot.bench)
-        if b is None:
-            problems.append(f"槽位 {slot.key} 指向的条目不存在：{slot.bench}")
-            continue
-        prev = seen.get(b.family)
-        if prev and prev != b.version:
-            problems.append(f"{b.family} 在不同槽位指向了不同版本：{prev} / {b.version}")
-        seen[b.family] = b.version
+    for s in SOURCES:
+        if s.key and s.key not in used:
+            problems.append(f"来源 {s.key} 未被任何槽位引用")
 
-    slot_keys = {s.key for s in ALL_SLOTS}
     for name in COMPONENTS:
         if name not in slot_keys:
             problems.append(f"评分因子 {name} 没有对应槽位")
@@ -245,10 +209,8 @@ def validate() -> None:
         slot = next((s for s in SLOTS if s.key == key), None)
         if slot is None:
             problems.append(f"ELO_REFS 的键 {key} 不是槽位")
-        else:
-            b = BENCHMARKS.get(slot.bench)
-            if b is None or b.scale != "elo_div20":
-                problems.append(f"ELO_REFS 的键 {key} 指向的条目不是 Elo 标度")
+        elif slot.scale != "elo_div20":
+            problems.append(f"ELO_REFS 的键 {key} 指向的槽位不是 Elo 标度")
 
     # 三项数据：槽位要存在、任务数要已记录（否则无法按任务换算）
     for key in USAGE_SLOTS:
@@ -256,9 +218,11 @@ def validate() -> None:
         if slot is None:
             problems.append(f"USAGE_SLOTS 的键 {key} 不是槽位")
             continue
-        b = BENCHMARKS.get(slot.bench)
-        if b is not None and not b.tasks:
-            problems.append(f"USAGE_SLOTS 的 {key} 指向的条目 {b.id} 未记录任务数，无法按任务换算")
+        src = SOURCE_BY_KEY.get(slot.source)
+        if src is not None and src.tasks is None:
+            problems.append(
+                f"USAGE_SLOTS 的 {key} 指向的来源 {src.key} 未记录任务数，无法按任务换算"
+            )
     if PRICE_SLOT not in USAGE_SLOTS:
         problems.append(f"PRICE_SLOT {PRICE_SLOT} 不在 USAGE_SLOTS 里")
 
@@ -280,88 +244,3 @@ def check_weights(weights: dict) -> str | None:
     if extra:
         parts.append("多出 " + "/".join(extra))
     return "权重键与评分因子不一致：" + "；".join(parts)
-
-
-def _dig(obj, path: str):
-    cur = obj
-    for part in path.split("."):
-        if not isinstance(cur, dict):
-            return None
-        cur = cur.get(part)
-        if cur is None:
-            return None
-    return cur
-
-
-def coverage(objects: dict[str, dict], field: str) -> tuple[int, int, dict[str, int]]:
-    """返回三元组（命中数、总数、同前缀字段命中数）。
-
-    只统计。同前缀字段用于在命中为 0 时给出可核对的事实：
-    按字段路径的第一段取前缀，命中 0 时顺带统计该键下的数值子字段。
-    """
-    total = len(objects)
-    hit = sum(1 for o in objects.values() if isinstance(_dig(o, field), (int, float)))
-
-    head = field.split(".", 1)[0]
-    prefix = re.sub(r"\d+$", "", head)
-    siblings: dict[str, int] = {}
-    if prefix:
-        for o in objects.values():
-            for key, val in o.items():
-                if not key.startswith(prefix):
-                    continue
-                if isinstance(val, (int, float)):
-                    siblings[key] = siblings.get(key, 0) + 1
-                elif isinstance(val, dict):
-                    for sub, sub_val in val.items():
-                        if isinstance(sub_val, (int, float)):
-                            name = f"{key}.{sub}"
-                            siblings[name] = siblings.get(name, 0) + 1
-    return hit, total, dict(sorted(siblings.items()))
-
-
-def audit(text: str, entries: dict[str, dict[str, dict]],
-          focus_slugs: set[str] | None = None) -> list[str]:
-    """版本巡检：只报告观察到的事实。
-
-    entries    条目 id -> (slug -> 该评测接口的条目对象)，由 scraper 拉取
-    focus_slugs 本次关心的模型 slug（一般是配置里解析出来的那些）
-    """
-    facts: list[str] = []
-
-    # 1) 注册表内是否有更新的同族条目
-    for slot in SLOTS:
-        cur = active(slot.key)
-        newer = [b for b in BENCHMARKS.values() if b.family == cur.family and b.order > cur.order]
-        if not newer:
-            continue
-        best = max(newer, key=lambda b: b.order)
-        objects = entries.get(best.id) or {}
-        hit, total, _ = coverage(objects, best.field)
-        line = (
-            f"{slot.key}：当前 {cur.id}（字段 {cur.field}）；注册表内另有更新的同族条目 "
-            f"{best.id}（接口 {best.api} 字段 {best.field}），本次未启用；该字段命中 {hit}/{total}"
-        )
-        focus = {s for s in (focus_slugs or set()) if s in objects}
-        if focus:
-            fh = sum(1 for s in focus if isinstance(_dig(objects[s], best.field), (int, float)))
-            line += f"，本次关注模型命中 {fh}/{len(focus)}"
-        facts.append(line)
-
-    # 2) 站点 Index 描述里声明的版本
-    for family, ver in versions().items():
-        fmt = next((b.site_fmt for b in BENCHMARKS.values() if b.family == family and b.site_fmt), "")
-        if not fmt:
-            continue
-        pattern = re.escape(fmt).replace(r"\{v\}", r"([\d.]+)")
-        m = re.search(pattern, text)
-        if not m:
-            facts.append(f"站点 Index 描述中未匹配到 {family} 的版本声明，本次未做站点比对")
-            continue
-        if m.group(1) != ver:
-            facts.append(
-                f"站点 Index 描述中出现“{m.group(0)}”，当前启用 "
-                f"{next(b.id for b in BENCHMARKS.values() if b.family == family and b.version == ver)}"
-            )
-
-    return facts

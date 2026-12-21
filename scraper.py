@@ -14,19 +14,21 @@ scraper.py — 从 Artificial Analysis 抓取模型评测数据
     data/last_good.json  最近一次成功抓取的快照（--allow-degraded 时回退用）
 
 数据入口：
-  * 模型数据一律取自 **AA 的评测接口** ``/api/evaluations/{slug}/models``：每个评测一个
-    明文 JSON 接口，返回该评测下全部模型变体（含分数）。取哪个接口、读条目里哪个字段，
-    统一由 bench.py 的条目声明（``Bench.api`` / ``Bench.field``）。
-  * 任务数写在 bench.py 的条目里（与 slug@version 绑定）。
-  * /models 页用于发布目录（名字 -> slug 解析）与站点版本描述巡检；目录本身在该页
-    引用的清单里（见 manifest.parse_models）。
+  * 模型数据取自 AA 评测接口 ``/api/evaluations/{api}/models``：每个来源一个明文 JSON
+    接口，返回该评测下全部模型变体（含分数）。取哪个接口、读条目里哪个字段，由
+    bench.py 的 ``SOURCES`` / ``SLOTS`` 声明；AA 的接口与目录细节见 aa.py。
+  * 版本与任务数由 bench.py 的 ``SOURCES`` 声明，抓取时用 AA 官方评测目录核对（见 aa.py）。
+  * /models 页用于发布目录（名字 -> slug 解析）；目录本身在该页引用的清单里
+    （见 manifest.parse_models）。
   * 输出速度取自加密清单：从 ``source.manifest_page`` 读引用后下载解密（见 manifest.py），
     按变体 id 与接口条目对齐。
 
 设计要点：
   * AA 页面是 Next.js SSR，数据压在内嵌的 self.__next_f.push 里，requests 即可解析。
-  * 抓取失败默认不产出任何文件，以免旧数据覆盖已发布的页面；
-    只有显式加 --allow-degraded 才回退到 data/last_good.json。
+  * 抓取失败默认不产出任何文件，只有显式加 --allow-degraded 才用 data/last_good.json
+    出页；这覆盖代理不可用、页面抓取失败与清单读取失败。
+  * 口径配置有误、当前字段命中 0，或来源声明与 AA 官方目录或接口数据不符时直接中止，
+    上一次的页面保持原样。
   * 配置里未匹配到 AA 模型时，该项按 0 处理并写告警，不中断流程。
 """
 from __future__ import annotations
@@ -54,6 +56,7 @@ import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+import aa  # noqa: E402
 import bench  # noqa: E402
 import manifest  # noqa: E402
 
@@ -238,23 +241,6 @@ def norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
 
 
-def dig(obj, path: str):
-    """按 'a.b.c' 取嵌套字段，缺失返回 None。"""
-    cur = obj
-    for part in path.split("."):
-        if not isinstance(cur, dict):
-            return None
-        cur = cur.get(part)
-        if cur is None:
-            return None
-    return cur
-
-
-def _num(v):
-    """只认数值；bool 和其他类型一律视为缺失。"""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
 # --------------------------------------------------------------------------- #
 # 抓取 + 解析
 # --------------------------------------------------------------------------- #
@@ -412,35 +398,35 @@ def fetch_releases(cfg: dict, session: requests.Session, text: str,
 def fetch_eval_models(cfg: dict, session: requests.Session, api_slug: str,
                       verbose: bool = False) -> dict[str, dict]:
     """拉取一个评测接口，返回 slug -> 该评测的条目对象（变体粒度）。"""
-    path = f"/api/evaluations/{api_slug}/models"
+    path = aa.eval_path(api_slug)
     payload = fetch_json(cfg, session, path)
-    if not isinstance(payload, list) or not payload:
-        raise ScrapeError(f"{path} 没有返回模型列表（AA 接口结构可能已变更）")
-
-    by_slug: dict[str, dict] = {}
-    for m in payload:
-        if not isinstance(m, dict) or not m.get("slug"):
-            raise ScrapeError(f"{path} 里有条目缺少 slug")
-        by_slug[m["slug"]] = m
+    by_slug = aa.parse_eval_models(payload, path)
     if verbose:
         log(f"  {api_slug}: {len(by_slug)} 个模型变体")
     return by_slug
 
 
+def fetch_official_catalog(cfg: dict, session: requests.Session,
+                           verbose: bool = False) -> dict[str, aa.CatalogEntry]:
+    """拉取 AA 官方评测目录，返回接口 slug -> 官方简名与 deprecated 状态。"""
+    base = cfg["source"]["base_url"].rstrip("/")
+    if verbose:
+        log(f"-> 拉取 AA 官方评测目录 {base}{aa.CATALOG_PATH} ...")
+    text = _inflate(fetch_page(cfg, session, aa.CATALOG_PATH))
+    catalog = aa.parse_catalog(text)
+    if verbose:
+        log(f"  官方评测目录含 {len(catalog)} 个评测")
+    return catalog
+
+
 def fetch_bench_entries(cfg: dict, session: requests.Session,
                         verbose: bool = False) -> dict[str, dict[str, dict]]:
-    """拉取 bench.fetch_targets() 里每个条目的数据，返回条目 id -> (slug -> 条目对象)。
-
-    同一个接口只拉一次（PersonalityBench 的两个条目共用一个接口）。
-    """
-    by_api: dict[str, dict[str, dict]] = {}
+    """拉取 bench.active_sources() 里每个来源的数据，返回来源 key -> (slug -> 条目对象)。"""
     out: dict[str, dict[str, dict]] = {}
-    for b in bench.fetch_targets():
-        if b.api not in by_api:
-            if verbose:
-                log(f"-> 拉取评测接口 {b.api} ...")
-            by_api[b.api] = fetch_eval_models(cfg, session, b.api, verbose=verbose)
-        out[b.id] = by_api[b.api]
+    for src in bench.active_sources():
+        if verbose:
+            log(f"-> 拉取评测接口 {src.api} ...")
+        out[src.key] = fetch_eval_models(cfg, session, src.api, verbose=verbose)
     return out
 
 
@@ -581,22 +567,13 @@ def resolve_slug(cfg_model: dict, releases: list[dict], known: set[str]) -> dict
 
 
 # --------------------------------------------------------------------------- #
-# 评测版本
-# --------------------------------------------------------------------------- #
-def detect_index_version(text: str) -> str | None:
-    """站点 Index 的版本号，仅用于页头展示；解析不到就不写。"""
-    m = re.search(r"Intelligence Index v([\d.]+)", text)
-    return m.group(1) if m else None
-
-
-# --------------------------------------------------------------------------- #
 # 分值换算
 # --------------------------------------------------------------------------- #
-def to_percent(value, scale: str, universe: list[float] | None = None,
-               ref_elo: float | None = None):
-    """原始值 -> 0–100。scale 取值：fraction / percent / elo_div20 / elo_percentile
+def to_percent(value, scale: str, ref_elo: float | None = None):
+    """原始值 -> 0–100。scale 取值：fraction / elo_div20。
 
-    elo_div20 若给了 ref_elo，则换算成“相对参照模型的胜率”。
+    fraction 把 0–1 的通过率乘 100；elo_div20 若给了 ref_elo，则按 bench.win_prob
+    换算成“相对参照模型的胜率”。
     """
     if value is None:
         return None
@@ -607,19 +584,11 @@ def to_percent(value, scale: str, universe: list[float] | None = None,
 
     if scale == "fraction":
         return round(v * 100, 2) if v <= 1.0 else round(v, 2)
-    if scale == "percent":
-        return round(v, 2)
     if scale == "elo_div20":
         if ref_elo is not None:
             return round(bench.win_prob(v, ref_elo), 2)
         return round(v / 20.0, 2)
-    if scale == "elo_percentile":
-        pool = [x for x in (universe or []) if x is not None]
-        if not pool:
-            return None
-        below = sum(1 for x in pool if x < v)
-        return round(below / max(len(pool) - 1, 1) * 100, 2)
-    return round(v, 2)
+    raise BenchError(f"未知的归一化方式：{scale}")
 
 
 def load_elo_refs(entries: dict[str, dict[str, dict]]) -> dict[str, float]:
@@ -630,13 +599,14 @@ def load_elo_refs(entries: dict[str, dict[str, dict]]) -> dict[str, float]:
     refs: dict[str, float] = {}
     problems: list[str] = []
     for key, slug in bench.ELO_REFS.items():
-        spec = bench.active(key)
-        obj = (entries.get(spec.id) or {}).get(slug)
-        v = dig(obj, spec.field) if obj else None
+        slot = bench.slot_of(key)
+        src = bench.active(key)
+        obj = (entries.get(src.key) or {}).get(slug)
+        v = aa.dig(obj, slot.field) if obj else None
         if isinstance(v, (int, float)):
             refs[key] = float(v)
         else:
-            problems.append(f"  {key}：参照 {slug}（接口 {spec.api} 字段 {spec.field}）取不到 Elo")
+            problems.append(f"  {key}：参照 {slug}（接口 {src.api} 字段 {slot.field}）取不到 Elo")
     if problems:
         raise BenchError("Elo 参照模型不可用，本次不产出：\n" + "\n".join(problems))
     return refs
@@ -647,7 +617,7 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
                  speeds: dict[str, float] | None = None) -> dict:
     """把配置里的模型逐个映射到 AA 条目，按 bench.SLOTS 逐槽位抽取指标。
 
-    每个槽位只读它自己那个评测接口的条目，只读当前启用条目的字段；取不到即视为缺失。
+    每个槽位读取对应来源的条目里由槽位声明的字段；取不到即视为缺失。
 
     speeds 是变体 id -> 输出速度（见 fetch_output_speeds）。
     """
@@ -678,22 +648,22 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
             warnings.append(f"{name}：本次拉取的评测数据里没有“{match['name']}”（{slug}）")
 
         for slot in bench.SLOTS:
-            spec = bench.active(slot.key)
-            obj = (entries.get(spec.id) or {}).get(slug) if slug else None
+            src = bench.active(slot.key)
+            obj = (entries.get(src.key) or {}).get(slug) if slug else None
             raw = None
             if obj:
-                v = dig(obj, spec.field)
+                v = aa.dig(obj, slot.field)
                 if isinstance(v, (int, float)):
                     raw = v
-            pct = to_percent(raw, spec.scale, ref_elo=(elo_refs or {}).get(slot.key))
+            pct = to_percent(raw, slot.scale, ref_elo=(elo_refs or {}).get(slot.key))
             if raw is None:
                 record["missing"].append(slot.key)
-                warnings.append(f"{name}：缺少 {slot.label}（{spec.id}）数据，按 0 计入")
+                warnings.append(f"{name}：缺少 {slot.label}（{src.name}，接口 {src.api}）数据，按 0 计入")
             record["metrics"][slot.key] = {
                 "raw": raw,
                 "value": pct if pct is not None else 0.0,
-                "field": spec.field,
-                "scale": spec.scale,
+                "field": slot.field,
+                "scale": slot.scale,
                 "missing": raw is None,
             }
 
@@ -710,7 +680,7 @@ def build_scores(cfg: dict, entries: dict[str, dict[str, dict]], releases: list[
 # --------------------------------------------------------------------------- #
 # 三项数据（成本 / 输出 token / 耗时）的原始量
 # --------------------------------------------------------------------------- #
-# 只存接口条目里的原始数值，换算与汇总在 calculator.py；字段名由 bench.py 统一声明。
+# 只存接口条目里的原始数值，换算与汇总在 usage.py；字段名集中在 aa.py。
 
 
 def creator_of(entries: dict[str, dict[str, dict]], slug: str | None) -> dict:
@@ -720,8 +690,8 @@ def creator_of(entries: dict[str, dict[str, dict]], slug: str | None) -> dict:
     """
     if not slug:
         return {}
-    for slot in bench.SLOTS:
-        obj = (entries.get(bench.active(slot.key).id) or {}).get(slug)
+    for src in bench.active_sources():
+        obj = (entries.get(src.key) or {}).get(slug)
         creator = (obj or {}).get("creator")
         if isinstance(creator, dict) and creator:
             return creator
@@ -738,32 +708,24 @@ def build_usage(entries: dict[str, dict[str, dict]], slug: str | None,
     if not slug:
         return {}
 
-    price_spec = bench.active(bench.PRICE_SLOT)
+    price_src = bench.active(bench.PRICE_SLOT)
     price_by_id = {
         obj["id"]: obj
-        for obj in (entries.get(price_spec.id) or {}).values()
+        for obj in (entries.get(price_src.key) or {}).values()
         if isinstance(obj, dict) and obj.get("id")
     }
 
     out: dict[str, dict] = {}
     for key in bench.USAGE_SLOTS:
-        spec = bench.active(key)
-        obj = (entries.get(spec.id) or {}).get(slug)
+        src = bench.active(key)
+        obj = (entries.get(src.key) or {}).get(slug)
         if not isinstance(obj, dict):
             continue
         variant_id = obj.get("id")
         price_obj = price_by_id.get(variant_id) if variant_id else None
-
-        tokens = obj.get("tokenCounts")
-        cache = obj.get("evalCacheTokens")
-        row: dict = {"variant_id": variant_id, "entry": spec.id}
-        for f in bench.USAGE_TOKEN_FIELDS:
-            row[f] = _num(tokens.get(f)) if isinstance(tokens, dict) else None
-        for f in bench.USAGE_CACHE_FIELDS:
-            row[f] = _num(cache.get(f)) if isinstance(cache, dict) else None
-        for f in bench.USAGE_PRICE_FIELDS:
-            row[f] = _num(price_obj.get(f)) if isinstance(price_obj, dict) else None
-        row["outputSpeed"] = speeds.get(variant_id) if variant_id else None
+        speed = speeds.get(variant_id) if variant_id else None
+        row = aa.usage_row(obj, price_obj, speed)
+        row["source"] = src.name
         out[key] = row
     return out
 
@@ -789,33 +751,46 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
 
     models, warnings = {}, [f"降级：数据来自 {snap_time} 的快照，原因：{reason}"]
     snap_meta = snapshot.get("meta") or {}
-    snap_versions = snap_meta.get("bench_versions") or {}
-    for family, ver in bench.versions().items():
-        if family in snap_versions and snap_versions[family] != ver:
-            warnings.append(
-                f"快照口径 {family} {snap_versions[family]}，当前口径 {family} {ver}，两者不同"
-            )
+    snap_sources = {
+        s.get("key"): s
+        for s in (snap_meta.get("sources") or [])
+        if isinstance(s, dict) and s.get("key")
+    }
+    for src in bench.SOURCES:
+        prev = snap_sources.get(src.key)
+        if prev is None:
+            warnings.append(f"快照缺少来源 {src.key}，当前口径包含该来源，两者不同")
+            continue
+        changes = []
+        if prev.get("api") != src.api:
+            changes.append(f"接口 {prev.get('api')} -> {src.api}")
+        if prev.get("version") != src.version:
+            changes.append(f"版本 {prev.get('version') or '无'} -> {src.version or '无'}")
+        if prev.get("tasks") != src.tasks:
+            changes.append(f"任务数 {prev.get('tasks')} -> {src.tasks}")
+        if changes:
+            warnings.append(f"快照口径 {src.key} 与当前不同：" + "；".join(changes))
+
     for cm in cfg["models"]:
         name = cm["name"]
-        src = snap_models.get(name)
-        if not src:
+        snap_rec = snap_models.get(name)
+        if not snap_rec:
             # 快照里没有这个模型（例如本次新增），按 0 计入并提示
             warnings.append(f"{name}：快照中没有该模型（可能是新增），全部维度按 0 计入")
-            src = {"metrics": {}, "missing": [s.key for s in bench.SLOTS]}
+            snap_rec = {"metrics": {}, "missing": [s.key for s in bench.SLOTS]}
 
-        src_metrics = src.get("metrics") or {}
+        src_metrics = snap_rec.get("metrics") or {}
         rec = {
             "name": name,
-            "aa_slug": src.get("aa_slug"),
-            "aa_name": src.get("aa_name"),
-            "match_confidence": src.get("match_confidence", 0.0),
-            "match_kind": src.get("match_kind"),
-            "creator": src.get("creator") or {},
+            "aa_slug": snap_rec.get("aa_slug"),
+            "aa_name": snap_rec.get("aa_name"),
+            "match_confidence": snap_rec.get("match_confidence", 0.0),
+            "match_kind": snap_rec.get("match_kind"),
+            "creator": snap_rec.get("creator") or {},
             "metrics": {},
             "missing": [],
         }
         for slot in bench.SLOTS:
-            spec = bench.active(slot.key)
             m = src_metrics.get(slot.key) or {}
             raw = m.get("raw")
             if raw is None:
@@ -825,11 +800,11 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
                 "raw": raw,
                 "value": m.get("value") if raw is not None else 0.0,
                 "field": m.get("field"),
-                "scale": m.get("scale", spec.scale),
+                "scale": m.get("scale", slot.scale),
                 "missing": raw is None,
             }
         # 三项原始量原样带入
-        rec["usage"] = src.get("usage") or {}
+        rec["usage"] = snap_rec.get("usage") or {}
         models[name] = rec
 
     return {
@@ -839,8 +814,7 @@ def build_from_snapshot(cfg: dict, reason: str) -> dict:
             "source": "data/last_good.json",
             "degraded": True,
             "degraded_reason": reason,
-            "bench_versions": snap_meta.get("bench_versions", {}),
-            "task_counts": bench.task_counts(),
+            "sources": snap_meta.get("sources") or [],
             "warnings": warnings,
         },
         "models": models,
@@ -854,12 +828,12 @@ def check_active_fields(entries: dict[str, dict[str, dict]]) -> None:
     """
     problems: list[str] = []
     for slot in bench.SLOTS:
-        spec = bench.active(slot.key)
-        objects = entries.get(spec.id) or {}
-        hit, total, siblings = bench.coverage(objects, spec.field)
+        src = bench.active(slot.key)
+        objects = entries.get(src.key) or {}
+        hit, total, siblings = aa.coverage(objects, slot.field)
         if hit:
             continue
-        line = f"  {slot.key}：{spec.id}，接口 {spec.api}，字段 {spec.field}，命中 0/{total}"
+        line = f"  {slot.key}：{src.name}，接口 {src.api}，字段 {slot.field}，命中 0/{total}"
         if siblings:
             line += "；同前缀字段命中：" + "、".join(f"{k} {v}/{total}" for k, v in siblings.items())
         problems.append(line)
@@ -872,14 +846,20 @@ def fetch_catalog(cfg: dict, use_proxy: bool = True) -> tuple[list[dict], set[st
 
     发布目录来自 /models 页引用的清单（名字解析用），“有没有数据”以本次拉到的评测数据为准。
     """
+    bench.validate()
     session = _session(cfg, use_proxy)
     text = _inflate(fetch_page(cfg, session, cfg["source"]["list_path"]))
     releases = fetch_releases(cfg, session, text)
+    catalog = fetch_official_catalog(cfg, session)
+    aa.verify_sources(bench.SOURCES, catalog)
     return releases, known_slugs(fetch_bench_entries(cfg, session))
 
 
 def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
-    """抓取 + 解析，返回 raw 结构（不写盘）。失败抛 ScrapeError / BenchError。"""
+    """抓取 + 解析，返回 raw 结构（不写盘）。
+
+    失败抛 ScrapeError / BenchError / aa.AAError。
+    """
     bench.validate()
     session = _session(cfg, use_proxy)
     src = cfg["source"]
@@ -894,26 +874,24 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
     if verbose:
         log(f"  共 {len(releases)} 个 release")
 
-    # 每个评测一个接口：拉当前启用的条目，以及注册表内可能更新的同族条目（供版本巡检）
+    # 先核对版本契约；来源声明与 AA 官方目录不符时，在拉取评测接口前中止
+    catalog = fetch_official_catalog(cfg, session, verbose=verbose)
+    verified = aa.verify_sources(bench.SOURCES, catalog)
+
     entries = fetch_bench_entries(cfg, session, verbose=verbose)
+    aa.verify_tasks(bench.SOURCES, entries)
     task_counts = bench.task_counts()
     if verbose and task_counts:
         log("  任务数（bench.py 记录）：" + "、".join(f"{k} {v}" for k, v in task_counts.items()))
+
+    check_active_fields(entries)
+    elo_refs = load_elo_refs(entries)
 
     # 输出速度只在加密清单里，取不到就按抓取失败处理：页面缺一整列不如不产出
     speeds = fetch_output_speeds(cfg, session, verbose=verbose)
 
     warnings: list[str] = []
-    elo_refs = load_elo_refs(entries)
-    check_active_fields(entries)
     models = build_scores(cfg, entries, releases, warnings, elo_refs=elo_refs, speeds=speeds)
-
-    versions = bench.versions()
-    index_ver = detect_index_version(text)
-    if index_ver:
-        versions = {"index": index_ver, **versions}
-    focus = {rec["aa_slug"] for rec in models.values() if rec.get("aa_slug")}
-    warnings.extend(bench.audit(text, entries, focus))
 
     meta = {
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
@@ -921,9 +899,18 @@ def scrape(cfg: dict, use_proxy: bool = True, verbose: bool = True) -> dict:
         "source": f"{src['base_url']}{src['list_path']}",
         "via_proxy": bool(proxies_of()),
         "universe_size": len(known_slugs(entries)),
-        "eval_apis": sorted({bench.BENCHMARKS[bid].api for bid in entries}),
-        "task_counts": task_counts,
-        "bench_versions": versions,
+        "eval_apis": sorted({s.api for s in bench.active_sources()}),
+        "sources": [
+            {
+                "key": s.key,
+                "name": s.name,
+                "api": s.api,
+                "version": s.version,
+                "tasks": s.tasks,
+                "label": verified[s.key].label,
+            }
+            for s in bench.SOURCES
+        ],
         "elo_refs": {
             k: {"slug": bench.ELO_REFS[k], "elo": round(v, 2)}
             for k, v in elo_refs.items()
@@ -945,11 +932,12 @@ def print_summary(payload: dict) -> None:
     log("")
     log(f"数据来源：{m['source']}" + ("  [降级快照]" if m.get("degraded") else ""))
     log(f"抓取时间：{m['fetched_at']}")
-    if m.get("task_counts"):
-        log("任务数：" + "、".join(f"{k} {v}" for k, v in m["task_counts"].items()))
+    counts = bench.task_counts()
+    if counts:
+        log("任务数：" + "、".join(f"{k} {v}" for k, v in counts.items()))
     log("")
     if tabulate is not None:
-        headers = ["模型", *(s.code for s in bench.SLOTS), "匹配"]
+        headers = ["模型", *(s.key for s in bench.SLOTS), "匹配"]
         align = ["left", *(["right"] * len(bench.SLOTS)), "left"]
         rows = []
         for name, rec in payload["models"].items():
@@ -958,7 +946,7 @@ def print_summary(payload: dict) -> None:
             rows.append([name, *cells, flag])
         log(tabulate(rows, headers=headers, tablefmt="pretty", colalign=align))
     else:
-        log(f"{'模型':<22}" + "".join(f"{s.code:>9}" for s in bench.SLOTS) + "  匹配")
+        log(f"{'模型':<22}" + "".join(f"{s.key:>9}" for s in bench.SLOTS) + "  匹配")
         log("-" * (24 + 9 * len(bench.SLOTS) + 6))
         for name, rec in payload["models"].items():
             cells = "".join(f"{rec['metrics'][s.key]['value']:>9.1f}" for s in bench.SLOTS)
@@ -1038,6 +1026,12 @@ def main(argv=None) -> int:
     except BenchError as e:
         log("=" * 70)
         log(f"[未产出] {e}")
+        log("  上一次的页面保持原样。")
+        log("=" * 70)
+        return 3
+    except aa.AAError as e:
+        log("=" * 70)
+        log(f"[评测来源校验失败] {e}")
         log("  上一次的页面保持原样。")
         log("=" * 70)
         return 3

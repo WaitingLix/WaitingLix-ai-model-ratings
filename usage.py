@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """usage.py — 三项数据（每任务成本 / 输出 token / 耗时）的换算与汇总
 
-只做算术。原始量由 scraper.build_usage 取好，任务数在 bench.py。
+只做算术。原始量由 scraper.build_usage 取好，任务数在 bench.py 的来源声明里。
 """
 from __future__ import annotations
 
+import aa
 import bench
 
 # 汇总后的三项，顺序即页面展示顺序
@@ -17,7 +18,7 @@ def _num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def per_task(row: dict | None, tasks: int) -> dict[str, float | None]:
+def per_task(row: dict | None, tasks: int | None) -> dict[str, float | None]:
     """单个槽位的每任务成本 / 输出 token / 耗时（秒）。取不到的项为 None。"""
     out: dict[str, float | None] = {m: None for m in METRICS}
     if not row or not tasks:
@@ -34,14 +35,14 @@ def per_task(row: dict | None, tasks: int) -> dict[str, float | None]:
     if speed:
         out["seconds"] = out["tokens"] / speed
 
-    prices = {f: _num(row.get(f)) for f in bench.USAGE_PRICE_FIELDS}
+    prices = {f: _num(row.get(f)) for f in aa.PRICE_FIELDS}
     if all(v is None for v in prices.values()):
         return out
     p_in = prices["price1mInputTokens"]
     p_out = prices["price1mOutputTokens"]
     p_hit = prices["cacheHitPrice"] if prices["cacheHitPrice"] is not None else p_in
     p_write = prices["cacheWritePrice"] if prices["cacheWritePrice"] is not None else p_in
-    cache = {f: _num(row.get(f)) for f in bench.USAGE_CACHE_FIELDS}
+    cache = {f: _num(row.get(f)) for f in aa.CACHE_FIELDS}
     if None in (p_in, p_out, p_hit, p_write) or None in cache.values():
         return out
 

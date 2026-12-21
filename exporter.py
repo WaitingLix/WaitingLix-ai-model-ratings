@@ -11,7 +11,7 @@ exporter.py — 把当前评分结果导出为单文件静态网页
   * 单文件自包含：plotly.js 内联，双击即可离线打开
   * 可勾选模型与维度，图表实时重绘（纯前端 JS）
   * 深色 / 浅色主题切换，偏好记忆在 localStorage，首次打开时跟随系统
-  * 页头标注数据更新时间与导出时间，页脚附评分公式与评测版本
+  * 页头标注数据更新时间与导出时间，页脚附评分公式与评测来源
 """
 from __future__ import annotations
 
@@ -378,26 +378,19 @@ def build(out_path: Path | str | None = None, embed_js: bool = True) -> Path:
             + "。</p>"
         )
 
-    bv = meta.get("bench_versions") or {}
-    ver_txt = ""
-    if bv:
-        parts = []
-        if bv.get("index"):
-            parts.append(f"Intelligence Index v{bv['index']}")
-        for slot in bench.SLOTS:
-            spec = bench.active(slot.key)
-            ver = bv.get(spec.family)
-            if spec.site_fmt and ver:
-                parts.append(spec.site_fmt.format(v=ver))
-        if parts:
-            ver_txt = "评测版本：" + " / ".join(parts) + "<br>"
+    labels: list[str] = []
+    for item in meta.get("sources") or []:
+        label = item.get("label") or item.get("name")
+        if label and label not in labels:
+            labels.append(label)
+    ver_txt = ("评测来源：" + " / ".join(labels) + "<br>") if labels else ""
 
     refs = meta.get("elo_refs") or {}
     ref_sentence = ""
     if refs:
         label_of = {m.get("aa_slug"): (m.get("label") or m.get("name")) for m in models}
         items = []
-        for key in ("Brief", "Literate", "Scannable"):
+        for key in bench.ELO_REFS:
             slug = (refs.get(key) or {}).get("slug")
             if slug:
                 items.append(f"{key} 取 {label_of.get(slug) or slug}")
