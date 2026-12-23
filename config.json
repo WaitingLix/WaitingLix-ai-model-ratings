@@ -20,10 +20,6 @@
       "aa_slug": "claude-fable-5-2"
     },
     {
-      "name": "Claude Opus 5.5",
-      "aa_slug": "claude-opus-5-5"
-    },
-    {
       "name": "GPT-6.3 Astra",
       "aa_slug": "gpt-6-3-astra"
     },
@@ -64,14 +60,6 @@
       "aa_slug": "minimax-m4"
     },
     {
-      "name": "Claude Sonnet 5.5",
-      "aa_slug": "claude-sonnet-5-5"
-    },
-    {
-      "name": "Gemini 4 Hydrogen",
-      "aa_slug": "gemini-4-hydrogen"
-    },
-    {
       "name": "Kimi K3.1 Pro",
       "aa_slug": "kimi-k3-1-pro"
     },
@@ -110,6 +98,18 @@
     {
       "name": "Amazon Ergo",
       "aa_slug": "amazon-ergo"
+    },
+    {
+      "name": "Gemini Helium",
+      "aa_slug": "gemini-helium"
+    },
+    {
+      "name": "Claude Opus 5.6",
+      "aa_slug": "claude-opus-5-6"
+    },
+    {
+      "name": "Claude Sonnet 5.6",
+      "aa_slug": "claude-sonnet-5-6"
     }
   ]
 }

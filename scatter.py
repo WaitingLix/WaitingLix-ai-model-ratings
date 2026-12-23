@@ -46,14 +46,6 @@ TUNING = {
         "size": 9,             # 字号
         "dy": 0,               # 垂直微调（像素），正值向下
     },
-    # 名称标注
-    "name": {
-        "size": 11,
-        "near": 14,            # 候选位置的第一档距离（像素）
-        "far": 26,             # 候选位置的第二档距离（像素），第三档为它的 1.7 倍
-        "dist_cost": 2,        # 每远离 1 像素的代价，让没有冲突时优先贴紧圆点
-        "frontier_bias": 200,  # 帕累托前沿上的点偏向左上角的代价（越大越偏向）
-    },
     # 鼠标悬停提示框：底色取厂商色向卡片底色混合，文字始终不透明
     "hover": {
         "tint": 0.6,           # 厂商色向卡片底色混合的比例，越大越淡
@@ -248,7 +240,6 @@ CSS = """
 .sc-tabs button:last-child{border-right:0}
 .sc-tabs button:hover{color:var(--ink)}
 .sc-tabs button.on{background:var(--chipbg); color:var(--ink); font-weight:600}
-.sc-ctl{display:inline-flex; align-items:center; gap:8px; color:var(--muted)}
 .sc-chk{display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:var(--muted)}
 .sc-legend{display:grid; gap:3px 10px; margin-top:12px}
 .sc-lg{display:flex; align-items:center; gap:6px; font-size:.76rem; cursor:default;
@@ -272,11 +263,10 @@ JS = r"""
   var T = D.tuning;
   var charts = D.charts, byId = {};
   charts.forEach(function(c){ byId[c.id] = c; });
-  var active = charts[0].id, mode = 'rank', showPareto = true, focusRank = null;
+  var active = charts[0].id, showPareto = true, focusRank = null;
   try {
     var q = new URLSearchParams(location.search);
     if(q.get('tab') && byId[q.get('tab')]) active = q.get('tab');
-    if(q.get('mode') === 'name') mode = 'name';
     if(q.get('pareto') === '0') showPareto = false;
   } catch(e) {}
 
@@ -315,116 +305,6 @@ JS = r"""
       }
       if(!moved) break;
     }
-  }
-
-  // 一个标签框与所有障碍物的重叠代价（按障碍物种类加权）
-  function boxCost(box, obstacles){
-    var cost = 0;
-    obstacles.forEach(function(o){
-      var ox0 = o.x0 !== undefined ? o.x0 : o.x - o.w/2;
-      var oy0 = o.y0 !== undefined ? o.y0 : o.y - o.h/2;
-      var ox1 = o.x1 !== undefined ? o.x1 : o.x + o.w/2;
-      var oy1 = o.y1 !== undefined ? o.y1 : o.y + o.h/2;
-      var iw = Math.min(box.x1, ox1) - Math.max(box.x0, ox0);
-      var ih = Math.min(box.y1, oy1) - Math.max(box.y0, oy0);
-      if(iw > 0 && ih > 0) cost += iw * ih * (o.k || 1);
-    });
-    return cost;
-  }
-
-  function candidateDirs(){
-    var dirs = [[1,0],[-1,0],[0,-1],[0,1],[1,-1],[-1,-1],[1,1],[-1,1]];
-    var out = [];
-    dirs.forEach(function(d){
-      [T.name.near, T.name.far, T.name.far * 1.7].forEach(function(dist){
-        out.push({dx:d[0]*dist, dy:d[1]*dist});
-      });
-    });
-    return out;
-  }
-
-  // 某个候选位置的总代价：重叠 + 出界 + 离点太远 + 前沿点没放左上角
-  function labelCost(it, c, obstacles, pw, ph){
-    var w = it.lw, h = it.lh;
-    var x0 = c.dx > 0 ? it.x + c.dx : (c.dx < 0 ? it.x + c.dx - w : it.x - w/2);
-    var y0 = c.dy < 0 ? it.y + c.dy - h : (c.dy > 0 ? it.y + c.dy : it.y - h/2);
-    var box = {x0:x0, y0:y0, x1:x0+w, y1:y0+h, k:3};
-    var cost = boxCost(box, obstacles);
-    if(box.x0 < 0 || box.x1 > pw || box.y0 < 0 || box.y1 > ph) cost += 4000;
-    cost += Math.sqrt(c.dx*c.dx + c.dy*c.dy) * T.name.dist_cost;
-    // 帕累托前沿上的点：左上角既没有别的点也没有前沿线，优先放那儿
-    if(it.frontier && !(c.dx < 0 && c.dy < 0)) cost += T.name.frontier_bias;
-    return {box:box, cost:cost};
-  }
-
-  // 名称标注的贪心避让 + 精修。
-  // 障碍物：圆点、已放好的标签、帕累托前沿线（按像素采样）。
-  // 前沿点先放：它们的左上角是天然空位，先占住；其余点再填。
-  function placeLabels(items, pw, ph, obstacles){
-    var fixed = obstacles.concat(items.map(function(it){
-      return {x:it.x, y:it.y, w:T.dot.size, h:T.dot.size, k:1};
-    }));
-    items.forEach(function(it){
-      it.lw = it.name.length * (T.name.size * 0.62) + 10;   // 宽度估得宽一点，宁可多留空
-      it.lh = T.name.size + 5;
-    });
-    var order = items.slice().sort(function(a,b){
-      if(a.frontier !== b.frontier) return a.frontier ? -1 : 1;
-      return a.y - b.y;
-    });
-    var cands = candidateDirs();
-    var placed = {}, out = {};
-
-    function best(it, others){
-      var b = null;
-      cands.forEach(function(c){
-        var r = labelCost(it, c, others, pw, ph);
-        if(!b || r.cost < b.cost) b = {box:r.box, cost:r.cost, c:c};
-      });
-      return b;
-    }
-    function othersOf(rank){
-      return fixed.concat(Object.keys(placed).filter(function(r){
-        return +r !== rank;
-      }).map(function(r){ return placed[r]; }));
-    }
-
-    order.forEach(function(it){
-      var b = best(it, fixed.concat(Object.keys(placed).map(function(r){ return placed[r]; })));
-      placed[it.rank] = b.box; out[it.rank] = b.c;
-    });
-    // 精修：前面的标签可能挡了后面的好位置，逐个重挑一遍
-    for(var pass=0; pass<3; pass++){
-      var improved = false;
-      order.forEach(function(it){
-        var others = othersOf(it.rank);
-        var b = best(it, others);
-        var cur = labelCost(it, out[it.rank], others, pw, ph).cost;
-        if(b.cost < cur - 1){
-          placed[it.rank] = b.box; out[it.rank] = b.c; improved = true;
-        }
-      });
-      if(!improved) break;
-    }
-    return out;
-  }
-
-  // 帕累托前沿线按像素采样成小方块，当作标签的障碍物
-  function lineObstacles(frontier, xmin, xmax, ymin, ymax, pw, ph){
-    var out = [];
-    function px(lx){ return (lx - xmin) / (xmax - xmin) * pw; }
-    function py(y){ return (ymax - y) / (ymax - ymin) * ph; }
-    for(var i=0;i+1<frontier.length;i++){
-      var a = frontier[i], b = frontier[i+1];
-      var ax = px(a.lx), ay = py(a.y), bx = px(b.lx), by = py(b.y);
-      var len = Math.sqrt((bx-ax)*(bx-ax) + (by-ay)*(by-ay));
-      var n = Math.max(2, Math.ceil(len / 8));
-      for(var k=0;k<=n;k++){
-        var t = k/n;
-        out.push({x:ax + (bx-ax)*t, y:ay + (by-ay)*t, w:6, h:6, k:3});
-      }
-    }
-    return out;
   }
 
   var state = {pos:null, annos:null, hl:null, dotBase:0, c:null, pad:null, w:0, h:0};
@@ -511,29 +391,13 @@ JS = r"""
       hoverinfo:'skip', showlegend:false
     });
 
-    var annos;
-    if(mode === 'rank'){
-      annos = pos.map(function(q){
-        return {
-          x:q.dx, y:q.dy, xref:'x', yref:'y', text:String(q.rank), showarrow:false,
-          xanchor:'center', yanchor:'middle', yshift:-T.label.dy,   // 像素模型向下为正，plotly 的 yshift 向上为正
-          font:{size:T.label.size, color:inkOnFill(q.color)}
-        };
-      });
-    } else {
-      var obstacles = showPareto ? lineObstacles(c.frontier, xmin, xmax, ymin, ymax, pw, ph) : [];
-      var place = placeLabels(pos, pw, ph, obstacles);
-      annos = pos.map(function(q){
-        var c2 = place[q.rank];
-        return {
-          x:q.dx, y:q.dy, xref:'x', yref:'y', text:q.name, showarrow:false,
-          xanchor:c2.dx > 0 ? 'left' : (c2.dx < 0 ? 'right' : 'center'),
-          yanchor:c2.dy < 0 ? 'bottom' : (c2.dy > 0 ? 'top' : 'middle'),
-          xshift:c2.dx, yshift:-c2.dy,      // 像素模型向下为正，plotly 的 yshift 向上为正
-          font:{size:T.name.size, color:MUTED}
-        };
-      });
-    }
+    var annos = pos.map(function(q){
+      return {
+        x:q.dx, y:q.dy, xref:'x', yref:'y', text:String(q.rank), showarrow:false,
+        xanchor:'center', yanchor:'middle', yshift:-T.label.dy,   // 像素模型向下为正，plotly 的 yshift 向上为正
+        font:{size:T.label.size, color:inkOnFill(q.color)}
+      };
+    });
 
     var yaxis = {range:[ymin, ymax], gridcolor:LINE, linecolor:LINE, zeroline:false,
                  title:{text:'总分（0–100）', font:{size:11}, standoff:6}};
@@ -578,7 +442,7 @@ JS = r"""
     } else {
       Plotly.restyle('sc-chart', {x:[[null]], y:[[null]]}, [state.hl]);
     }
-    if(mode === 'rank' && state.annos){
+    if(state.annos){
       var rest = state.annos.filter(function(a, i){ return state.pos[i].rank !== rank; });
       var mine = state.annos.filter(function(a, i){ return state.pos[i].rank === rank; });
       Plotly.relayout('sc-chart', {annotations: rest.concat(mine)});
@@ -599,19 +463,6 @@ JS = r"""
       draw();
     });
     tabs.appendChild(b);
-  });
-
-  // 标注方式
-  var modeBox = document.getElementById('sc-mode');
-  Array.prototype.forEach.call(modeBox.children, function(b){
-    b.classList.toggle('on', b.dataset.mode === mode);
-    b.addEventListener('click', function(){
-      mode = b.dataset.mode;
-      Array.prototype.forEach.call(modeBox.children, function(x){
-        x.classList.toggle('on', x.dataset.mode === mode);
-      });
-      draw();
-    });
   });
 
   // 编号对照表：鼠标移上去等于“选中查看这个模型”，把它提到最前。
@@ -673,9 +524,6 @@ def render(models: list[dict], note: str = "") -> str:
     return (
         '<div class="sc-controls">'
         '<span class="sc-tabs" id="sc-tabs"></span>'
-        '<span class="sc-ctl">标注<span class="sc-tabs" id="sc-mode">'
-        '<button data-mode="rank" class="on">编号</button><button data-mode="name">名称</button>'
-        "</span></span>"
         '<label class="sc-chk"><input type="checkbox" id="sc-pareto" checked> 帕累托前沿线</label>'
         "</div>"
         '<div class="sc-chart" id="sc-chart"></div>'
