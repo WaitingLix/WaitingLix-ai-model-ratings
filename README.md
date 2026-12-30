@@ -77,5 +77,5 @@ AMR_PROXY=http://127.0.0.1:<端口> python update.py
 
 ## 许可
 
-代码以 [MIT No Attribution (MIT-0)](LICENSE) 发布，可自由使用、修改、再分发，无需署名。
-第三方依赖的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+代码以 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 发布。
+第三方依赖与数据的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

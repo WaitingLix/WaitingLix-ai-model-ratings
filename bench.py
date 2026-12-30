@@ -91,7 +91,7 @@ PRICE_SLOT = "Brief"
 # 折算为胜率 p（0 到 1），再对这些胜率计算 4p(1 − p) 的平均值。
 # 均值越高，这些模型的胜率对 Elo 差异越敏感。运行时按 slug 读取参照的 Elo。
 ELO_REFS: dict[str, str] = {
-    "Brief": "minimax-m4",
+    "Brief": "gpt-6-2-sol",
     "Literate": "tencent-hy4",
     "Scannable": "glm-5-4",
 }

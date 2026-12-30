@@ -16,10 +16,6 @@
   },
   "models": [
     {
-      "name": "Claude Fable 5.2",
-      "aa_slug": "claude-fable-5-2"
-    },
-    {
       "name": "GPT-6.3 Astra",
       "aa_slug": "gpt-6-3-astra"
     },
@@ -104,12 +100,12 @@
       "aa_slug": "gemini-helium"
     },
     {
-      "name": "Claude Opus 5.6",
-      "aa_slug": "claude-opus-5-6"
+      "name": "Kimi K3.2 Flash",
+      "aa_slug": "kimi-k3-2-flash"
     },
     {
-      "name": "Claude Sonnet 5.6",
-      "aa_slug": "claude-sonnet-5-6"
+      "name": "Muse Glimmer 1.5",
+      "aa_slug": "muse-glimmer-1-5"
     }
   ]
 }
